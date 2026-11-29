@@ -2029,6 +2029,27 @@
         "@remotion/bundler": "workspace:*",
       },
     },
+    "packages/taj-mahal-showcase": {
+      "name": "@remotion/taj-mahal-showcase",
+      "version": "4.0.547",
+      "dependencies": {
+        "@remotion/bundler": "workspace:*",
+        "@remotion/captions": "workspace:*",
+        "@remotion/cli": "workspace:*",
+        "@remotion/paths": "workspace:*",
+        "@remotion/renderer": "workspace:*",
+        "@remotion/transitions": "workspace:*",
+        "react": "catalog:",
+        "react-dom": "catalog:",
+        "remotion": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/bun": "catalog:",
+        "@types/react": "catalog:",
+        "@types/react-dom": "catalog:",
+        "typescript": "catalog:",
+      },
+    },
     "packages/template-audiogram": {
       "name": "template-audiogram",
       "version": "1.0.0",
@@ -4707,6 +4728,8 @@
     "@remotion/tailwind": ["@remotion/tailwind@workspace:packages/tailwind"],
 
     "@remotion/tailwind-v4": ["@remotion/tailwind-v4@workspace:packages/tailwind-v4"],
+
+    "@remotion/taj-mahal-showcase": ["@remotion/taj-mahal-showcase@workspace:packages/taj-mahal-showcase"],
 
     "@remotion/test-utils": ["@remotion/test-utils@workspace:packages/test-utils"],
 
