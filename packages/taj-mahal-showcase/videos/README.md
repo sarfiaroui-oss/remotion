@@ -2,6 +2,11 @@
 
 Open a title and choose **Download** on GitHub to save the MP4. The files are stored with Git LFS.
 
+**[Taj Mahal in Motion](taj-mahal-in-motion.mp4)** · 3:00 · 1920×1080 at 30 FPS
+
+The new film uses a moving 3D camera, animated construction, shader effects,
+path morphing, moving reflections and a soundtrack-driven waveform.
+
 | Film                                                                                  | Resolution | Duration |
 | ------------------------------------------------------------------------------------- | ---------: | -------: |
 | [An Eternal Love Story](01-eternal-love-story.mp4)                                    |  1920×1080 |      90s |

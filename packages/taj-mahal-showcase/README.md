@@ -5,6 +5,42 @@ plans, original score and simulated river ambience are generated from source.
 Every film identifies its visuals as illustrations. Narrative source
 references and asset credits are in [asset-attribution.json](asset-attribution.json).
 
+## Taj Mahal in Motion
+
+[Taj Mahal in Motion](videos/taj-mahal-in-motion.mp4) is a three-minute film
+rendered at 1920×1080 and 30 FPS. Twelve chapters follow the Yamuna, examine
+the architecture and garden, and follow the changing light back to the river.
+The monument uses a procedural mesh with an orbiting perspective camera.
+The reflection is redrawn from that moving mesh and displaced in bands by a
+frame-based wave. The film includes original local narration, music,
+and word-aligned captions.
+
+| Sequences                    | Remotion features in the finished film                                                                                      |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| River, approach, and closing | `useCurrentFrame()`, easing, deterministic `noise2D()`, camera projection and layered parallax                              |
+| Plinth and dome              | `spring()` animates the assembly, with callouts anchored to the moving mesh                                                 |
+| Garden and inlay             | `gridlines()` on a moving `Solid` effect layer, `evolvePath()`, `getPointAtLength()`, `interpolatePath()` and `makeSpark()` |
+| History, sound, and light    | Keyframed timeline motion, waveform and FFT bands computed from the mix, and `interpolateColors()`                          |
+| Whole film                   | `TransitionSeries` with fades and spring slides, `makeTransform()`, `createTikTokStyleCaptions()`, and `renderMediaOnWeb()` |
+
+Run from `packages/taj-mahal-showcase` after the workspace install and filtered
+build below. Chromium needs H.264 WebCodecs encoding and WebGL support for the
+garden grid. The renderer launches an isolated local Chromium instance.
+
+```sh
+bun run motion:prepare
+bun run motion:render preview
+bun run motion:render
+bun run motion:verify
+```
+
+The composition is selectable in Studio as `taj-mahal-in-motion`. The browser
+renderer draws all frames, including fades and slides. FFmpeg attaches the
+normalized stereo soundtrack and verifies the master. The default output is
+`out/taj-mahal-motion/` from the repository root, with the MP4, SRT, render
+timings and QA. The QA decodes the film and measures adjacent-frame changes
+above the subtitle region in each chapter.
+
 ## Reproduce the collection
 
 Use Linux with Bun 1.4.3, a maintained Node release, Python 3.12 with venv,

@@ -6,23 +6,34 @@
 		"dev": "remotion studio src/index.tsx --no-open",
 		"produce": "bash scripts/produce.sh",
 		"check": "tsc --noEmit",
-		"test": "bun test tests"
+		"test": "bun test tests",
+		"motion:prepare": "bash scripts/produce.sh motion-prepare",
+		"motion:render": "bun scripts/render-motion.ts",
+		"motion:verify": "python3 -B scripts/verify-motion.py"
 	},
 	"dependencies": {
+		"@remotion/animation-utils": "workspace:*",
 		"@remotion/bundler": "workspace:*",
 		"@remotion/captions": "workspace:*",
 		"@remotion/cli": "workspace:*",
+		"@remotion/effects": "workspace:*",
+		"@remotion/noise": "workspace:*",
 		"@remotion/paths": "workspace:*",
 		"@remotion/renderer": "workspace:*",
+		"@remotion/shapes": "workspace:*",
 		"@remotion/transitions": "workspace:*",
+		"@remotion/web-renderer": "workspace:*",
 		"react": "catalog:",
 		"react-dom": "catalog:",
-		"remotion": "workspace:*"
+		"remotion": "workspace:*",
+		"three": "catalog:"
 	},
 	"devDependencies": {
 		"@types/bun": "catalog:",
 		"@types/react": "catalog:",
 		"@types/react-dom": "catalog:",
+		"@types/three": "catalog:",
+		"playwright": "catalog:",
 		"typescript": "catalog:"
 	}
 }

@@ -233,9 +233,9 @@ def main():
         joined, rate, scenes, frames = timed_scenes(film, kokoro, decoder, voice_cache)
         sf.write(narration_path, joined, rate, subtype="PCM_16")
         output = generated / f"{name}.wav"
-        signal = mix(narration_path, rate, work, output, frames, index) if index == 7 else None
-        if signal is None:
-            mix(narration_path, rate, work, output, frames, index)
+        signal = mix(narration_path, rate, work, output, frames, index)
+        if not film.get("signal", index == 7):
+            signal = None
         result[name] = {"frames": frames, "scenes": scenes, "signal": signal}
         script = "\n\n".join(f"## {label}\n\n{text}" for label, _, text in film["scenes"])
         (out / "scripts" / f"{name}.md").write_text(f"# {film['title']}\n\n{script}\n")

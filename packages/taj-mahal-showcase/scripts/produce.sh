@@ -3,19 +3,26 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 repository="$(cd ../.. && pwd)"
-export TAJ_OUTPUT_DIR="${TAJ_OUTPUT_DIR:-$repository/out/taj-mahal}"
+mode="${1:-all}"
+standard_output="$repository/out/taj-mahal"
+if [[ "$mode" == motion-prepare ]]; then
+  export TAJ_OUTPUT_DIR="${TAJ_MOTION_OUTPUT_DIR:-$repository/out/taj-mahal-motion}"
+  tools_base="$standard_output"
+else
+  export TAJ_OUTPUT_DIR="${TAJ_OUTPUT_DIR:-$standard_output}"
+  tools_base="$TAJ_OUTPUT_DIR"
+fi
 mkdir -p "$TAJ_OUTPUT_DIR"
 TAJ_OUTPUT_DIR="$(cd "$TAJ_OUTPUT_DIR" && pwd)"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$TAJ_OUTPUT_DIR/.cache/xdg}"
 mkdir -p "$XDG_CACHE_HOME"
-tools="${TAJ_TOOLS_DIR:-$TAJ_OUTPUT_DIR/.tools}"
+tools="${TAJ_TOOLS_DIR:-$tools_base/.tools}"
 chromium="${CHROMIUM_PATH:-/usr/bin/chromium}"
-mode="${1:-all}"
 composition="${2:-}"
 
 case "$mode" in
-  all|prepare|previews|stills|finals|benchmark|verify) ;;
-  *) printf 'Usage: bun run produce [all|prepare|previews|stills|finals|benchmark|verify] [composition ID]\n' >&2; exit 2 ;;
+  all|prepare|motion-prepare|previews|stills|finals|benchmark|verify) ;;
+  *) printf 'Usage: bun run produce [all|prepare|motion-prepare|previews|stills|finals|benchmark|verify] [composition ID]\n' >&2; exit 2 ;;
 esac
 
 for program in bun node python3 ffmpeg ffprobe curl sha256sum flock; do
@@ -36,7 +43,7 @@ download_model() {
   mv "$target.part" "$target"
 }
 
-prepare() {
+prepare_tools() {
   mkdir -p "$tools/models" "$TAJ_OUTPUT_DIR/.cache"
   if [[ ! -x "$tools/venv/bin/python" ]]; then
     python3 -m venv "$tools/venv"
@@ -44,9 +51,19 @@ prepare() {
   "$tools/venv/bin/python" -m pip install -r scripts/requirements.txt
   download_model kokoro-v1.0.onnx 7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5
   download_model voices-v1.0.bin bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d
+}
+
+prepare() {
+  prepare_tools
   bun -e 'import {films} from "./src/stories"; console.log(JSON.stringify(films))' > "$TAJ_OUTPUT_DIR/.cache/stories.json"
   "$tools/venv/bin/python" scripts/narrate.py "$TAJ_OUTPUT_DIR/.cache/stories.json" "$TAJ_OUTPUT_DIR" "$PWD/public" "$tools/models"
   cp asset-attribution.json "$TAJ_OUTPUT_DIR/asset-attribution.json"
+}
+
+prepare_motion() {
+  prepare_tools
+  bun -e 'import {motionStory} from "./src/motion/story"; console.log(JSON.stringify([{...motionStory,signal:true}]))' > "$TAJ_OUTPUT_DIR/stories.json"
+  "$tools/venv/bin/python" scripts/narrate.py "$TAJ_OUTPUT_DIR/stories.json" "$TAJ_OUTPUT_DIR" "$PWD/public/generated/motion" "$tools/models"
 }
 
 render() {
@@ -59,6 +76,7 @@ render() {
 
 case "$mode" in
   prepare) prepare ;;
+  motion-prepare) prepare_motion ;;
   verify) python3 scripts/verify.py "$TAJ_OUTPUT_DIR" "$PWD/public/production.json" finals "$composition" ;;
   all)
     prepare

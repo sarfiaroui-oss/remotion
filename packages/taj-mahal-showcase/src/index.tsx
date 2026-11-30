@@ -1,5 +1,12 @@
 import {Composition, registerRoot, staticFile} from 'remotion';
 import {TajFilm} from './film';
+import {
+	MotionFilm,
+	motionData,
+	motionId,
+	motionOutput,
+	type MotionProps,
+} from './motion/film';
 import type {FilmProps, Production} from './production';
 import {films, FPS, variants} from './stories';
 
@@ -43,6 +50,32 @@ const items = films.flatMap((film, index) => {
 
 const Root = () => (
 	<>
+		<Composition
+			id={motionId}
+			component={MotionFilm}
+			{...motionOutput}
+			defaultProps={
+				{production: null, includeAudio: true} satisfies MotionProps
+			}
+			calculateMetadata={async ({props}) => {
+				if (props.production) {
+					return {durationInFrames: props.production.frames};
+				}
+				const response = await fetch(staticFile(motionData));
+				if (response.status === 404) {
+					return {};
+				}
+				if (!response.ok) {
+					throw new Error('Could not load the motion production data.');
+				}
+				const films = (await response.json()) as Record<string, Production>;
+				const data = films[motionId];
+				return {
+					durationInFrames: data.frames,
+					props: {...props, production: data},
+				};
+			}}
+		/>
 		{items.map(({id, film, width, height, enhanced}) => (
 			<Composition
 				key={id}

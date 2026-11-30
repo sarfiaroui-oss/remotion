@@ -1,0 +1,217 @@
+import {spawn} from 'node:child_process';
+import {
+	copyFile,
+	mkdir,
+	mkdtemp,
+	rename,
+	rm,
+	writeFile,
+} from 'node:fs/promises';
+import {join, resolve} from 'node:path';
+import {serializeSrt} from '@remotion/captions';
+import {chromium} from 'playwright';
+import {motionStory} from '../src/motion/story';
+import {captionLines, type Production} from '../src/production';
+
+const root = resolve(import.meta.dir, '..');
+const output = resolve(
+	process.env.TAJ_MOTION_OUTPUT_DIR ?? join(root, '../../out/taj-mahal-motion'),
+);
+const id = motionStory.id;
+const publicRoot = join(root, 'public/generated/motion');
+const productionFile = join(publicRoot, 'production.json');
+const preparedAudio = join(publicRoot, 'generated', id + '.wav');
+const mode = process.argv[2] ?? 'final';
+if (mode !== 'preview' && mode !== 'final') {
+	throw new Error('Usage: bun run motion:render [preview|final]');
+}
+const preview = mode === 'preview';
+const data = (
+	(await Bun.file(productionFile).json()) as Record<string, Production>
+)[id];
+if (
+	data.frames < 5400 ||
+	data.signal?.length !== data.frames ||
+	data.scenes.length !== motionStory.scenes.length
+) {
+	throw new Error(
+		'Motion production requires three minutes of timed scenes and a per-frame audio signal.',
+	);
+}
+await mkdir(output, {recursive: true});
+const final = join(output, preview ? 'motion-preview.mp4' : id + '.mp4');
+const build = await Bun.build({
+	entrypoints: [join(root, 'scripts/motion-browser.ts')],
+	target: 'browser',
+	minify: true,
+	define: {'process.env.NODE_ENV': '"production"'},
+});
+if (!build.success) throw new Error(build.logs.map(String).join('\n'));
+const scratch = await mkdtemp(join(output, '.render-'));
+const raw = join(scratch, 'video.mp4');
+const partial = join(scratch, 'master.mp4');
+const audio = join(scratch, 'mix.wav');
+const productionJson = JSON.stringify({[id]: data});
+const route = '/browser.js';
+let saveAt = raw;
+const server = Bun.serve({
+	hostname: '127.0.0.1',
+	port: 0,
+	idleTimeout: 180,
+	// A three-minute H.264 master can exceed the default 128 MiB body limit.
+	maxRequestBodySize: 1024 ** 3,
+	async fetch(request) {
+		switch (new URL(request.url).pathname) {
+			case '/':
+				return new Response(
+					'<!doctype html><meta charset="utf-8"><title>Taj Mahal motion render</title>',
+					{headers: {'Content-Type': 'text/html'}},
+				);
+			case route:
+				return new Response(build.outputs[0], {
+					headers: {'Content-Type': 'text/javascript'},
+				});
+			case '/favicon.ico':
+				return new Response(null, {status: 204});
+			case '/production.json':
+				return new Response(productionJson, {
+					headers: {'Content-Type': 'application/json'},
+				});
+			case '/output':
+				if (request.method !== 'POST' || !request.body)
+					return new Response(null, {status: 405});
+				await Bun.write(saveAt, new Response(request.body));
+				return new Response(null, {status: 204});
+			default:
+				return new Response(null, {status: 404});
+		}
+	},
+});
+
+const ffmpeg = (args: string[]) =>
+	new Promise<void>((accept, reject) => {
+		const command = spawn(
+			'ffmpeg',
+			['-hide_banner', '-nostdin', '-loglevel', 'error', '-y', ...args],
+			{stdio: 'inherit'},
+		);
+		command.once('error', reject);
+		command.once('close', (code) =>
+			code === 0 ? accept() : reject(new Error(`FFmpeg exited with ${code}`)),
+		);
+	});
+
+try {
+	if (!preview) await copyFile(preparedAudio, audio);
+	const browser = await chromium.launch({
+		executablePath: process.env.CHROMIUM_PATH ?? '/usr/bin/chromium',
+		headless: true,
+		args: [
+			'--enable-unsafe-swiftshader',
+			'--disable-dev-shm-usage',
+			'--disable-background-timer-throttling',
+		],
+	});
+	try {
+		const page = await browser.newPage({viewport: {width: 1920, height: 1080}});
+		page.on('console', (message) => {
+			if (message.type() === 'error' || message.text().startsWith('Encoded '))
+				console.log(message.text());
+		});
+		page.on('pageerror', (error) => console.error(error.message));
+		await page.goto(server.url.href);
+		const render = async (
+			frameRange: [number, number] | null,
+			destination: string,
+		) => {
+			saveAt = destination;
+			return page.evaluate(
+				async ({url, range}) => {
+					const {renderMotion} = (await import(
+						url
+					)) as typeof import('./motion-browser');
+					return renderMotion(range);
+				},
+				{url: route, range: frameRange},
+			);
+		};
+		if (preview) {
+			const selected = [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+			const segments: string[] = [];
+			for (const index of selected) {
+				const scene = data.scenes[index];
+				const start =
+					scene.startFrame + (index === 0 ? 32 : index === 2 ? 63 : 23);
+				const segment = join(scratch, `scene-${index}.mp4`);
+				const result = await render([start, start + 54], segment);
+				segments.push(`file '${segment}'`);
+				console.log(
+					`Preview shot ${index + 1} rendered in ${result.seconds.toFixed(2)}s`,
+				);
+			}
+			const list = join(scratch, 'previews.txt');
+			await writeFile(list, segments.join('\n') + '\n');
+			await ffmpeg([
+				'-f',
+				'concat',
+				'-safe',
+				'0',
+				'-i',
+				list,
+				'-c:v',
+				'copy',
+				'-movflags',
+				'+faststart',
+				partial,
+			]);
+		} else {
+			const result = await render(null, raw);
+			await ffmpeg([
+				'-i',
+				raw,
+				'-i',
+				audio,
+				'-map',
+				'0:v:0',
+				'-map',
+				'1:a:0',
+				'-c:v',
+				'copy',
+				'-c:a',
+				'aac',
+				'-b:a',
+				'192k',
+				'-ar',
+				'48000',
+				'-ac',
+				'2',
+				'-movflags',
+				'+faststart',
+				partial,
+			]);
+			const caption = serializeSrt({
+				lines: data.scenes.flatMap((scene) => captionLines(scene.words)),
+			});
+			await writeFile(join(output, id + '.srt'), caption + '\n');
+			await writeFile(
+				join(output, 'render.json'),
+				JSON.stringify(
+					{
+						...result,
+						frames: data.frames,
+						encoder: '@remotion/web-renderer (H.264 WebCodecs)',
+					},
+					null,
+					2,
+				) + '\n',
+			);
+		}
+		await rename(partial, final);
+		console.log(final);
+	} finally {
+		await browser.close();
+	}
+} finally {
+	server.stop();
+	await rm(scratch, {recursive: true, force: true});
+}
