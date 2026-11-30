@@ -1,5 +1,6 @@
 import {Composition, registerRoot, staticFile} from 'remotion';
 import {TajFilm} from './film';
+import {DirectorFilm, directorData, directorId} from './motion-director/film';
 import {
 	MotionFilm,
 	motionData,
@@ -50,6 +51,29 @@ const items = films.flatMap((film, index) => {
 
 const Root = () => (
 	<>
+		<Composition
+			id={directorId}
+			component={DirectorFilm}
+			{...motionOutput}
+			defaultProps={
+				{production: null, includeAudio: true} satisfies MotionProps
+			}
+			calculateMetadata={async ({props}) => {
+				if (props.production)
+					return {durationInFrames: props.production.frames};
+				const response = await fetch(staticFile(directorData));
+				if (response.status === 404) return {};
+				if (!response.ok)
+					throw new Error('Could not load director cut production data.');
+				const data = ((await response.json()) as Record<string, Production>)[
+					motionId
+				];
+				return {
+					durationInFrames: data.frames,
+					props: {...props, production: data},
+				};
+			}}
+		/>
 		<Composition
 			id={motionId}
 			component={MotionFilm}

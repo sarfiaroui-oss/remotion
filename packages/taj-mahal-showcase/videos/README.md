@@ -2,9 +2,14 @@
 
 Open a title and choose **Download** on GitHub to save the MP4. The files are stored with Git LFS.
 
+**[Taj Mahal — Stone, Light & Time](taj-mahal-director-cut.mp4)** · Director’s cut · 3:00 · 1920×1080 at 30 FPS
+
+Lit 3D architecture, animated construction, kinetic diagrams, a new original
+score, optical transitions and soundtrack-driven graphics.
+
 **[Taj Mahal in Motion](taj-mahal-in-motion.mp4)** · 3:00 · 1920×1080 at 30 FPS
 
-The new film uses a moving 3D camera, animated construction, shader effects,
+The first motion cut uses a moving 3D camera, animated construction, shader effects,
 path morphing, moving reflections and a soundtrack-driven waveform.
 
 | Film                                                                                  | Resolution | Duration |

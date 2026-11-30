@@ -5,6 +5,41 @@ plans, original score and simulated river ambience are generated from source.
 Every film identifies its visuals as illustrations. Narrative source
 references and asset credits are in [asset-attribution.json](asset-attribution.json).
 
+## Director’s cut
+
+[Taj Mahal — Stone, Light & Time](videos/taj-mahal-director-cut.mp4) is a
+three-minute motion film at 1920×1080 and 30 FPS. The twelve chapters combine
+continuous camera movement and procedural graphics with an
+original score, narration and word-timed captions.
+
+| Sequence                                                          | Features used in the film                                                                                                                                                     |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| River, commission, garden approach, reflection, light, and return | Lit Three.js architecture, animated perspective camera, procedural marble, parallax, atmospheric sky, planar reflections and water shaders                                    |
+| Terrace, dome, and site plan                                      | Staggered Remotion springs and eased interpolation, projected wire geometry, tracer paths, shape constructors and the animated `gridlines()` shader                           |
+| Inlay and history                                                 | Spring-driven assembly, path evolution and morphing, moving layers, procedural materials and editorial type                                                                   |
+| Sound                                                             | Three-dimensional wire shape, moving peak trace and three frequency bands driven by the mastered mix                                                                          |
+| Titles, cuts, and export                                          | `Trail` motion blur, transform helpers, `TransitionSeries` with push cuts, iris, wipes, slides and dissolves, `lightLeak()` effects, timed captions, and `renderMediaOnWeb()` |
+
+The score uses scene-specific arrangements, synced cut accents, positional
+reflections and speech-keyed ducking. The director render keeps verified
+chapter segments for retries and joins the native 30 FPS frames before adding
+the stereo master. No external media downloads are required at render time.
+
+Run from `packages/taj-mahal-showcase` after the workspace build below.
+Chromium with H.264 WebCodecs and WebGL is required for the full visual render.
+
+```sh
+bun run director:prepare
+bun run director:render preview
+bun run director:render
+bun run director:verify
+```
+
+Studio lists the composition as `taj-mahal-director-cut`. By default, the
+master, SRT and QA report go to `out/taj-mahal-director/`. Use
+`bun run director:render preview 5` to render a short sample around a
+particular chapter's opening.
+
 ## Taj Mahal in Motion
 
 [Taj Mahal in Motion](videos/taj-mahal-in-motion.mp4) is a three-minute film

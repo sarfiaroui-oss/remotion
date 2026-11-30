@@ -3,13 +3,18 @@
 import json
 import os
 import subprocess
+import sys
 from itertools import groupby
 from pathlib import Path
 
 from verify import check_cues, run, validate
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = Path(os.environ.get("TAJ_MOTION_OUTPUT_DIR", ROOT.parents[1] / "out/taj-mahal-motion"))
+DIRECTOR = len(sys.argv) > 1 and sys.argv[1] == "director"
+OUTPUT = Path(os.environ.get(
+    "TAJ_DIRECTOR_OUTPUT_DIR" if DIRECTOR else "TAJ_MOTION_OUTPUT_DIR",
+    ROOT.parents[1] / "out" / ("taj-mahal-director" if DIRECTOR else "taj-mahal-motion"),
+))
 ID = "taj-mahal-in-motion"
 
 
@@ -62,11 +67,11 @@ def check_motion(path, production):
 
 
 def main():
-    production_file = ROOT / "public/generated/motion/production.json"
+    production_file = OUTPUT / "director-production.json" if DIRECTOR else ROOT / "public/generated/motion/production.json"
     production = json.loads(production_file.read_text())[ID]
     check_cues(production)
     assert production["frames"] >= 5400 and len(production["signal"]) == production["frames"]
-    video = OUTPUT / (ID + ".mp4")
+    video = OUTPUT / ("taj-mahal-director-cut.mp4" if DIRECTOR else ID + ".mp4")
     media = validate(video, production, (1920, 1080), previews=False)
     timing = json.loads(run([
         "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",

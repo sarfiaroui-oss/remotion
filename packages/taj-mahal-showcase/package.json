@@ -9,7 +9,10 @@
 		"test": "bun test tests",
 		"motion:prepare": "bash scripts/produce.sh motion-prepare",
 		"motion:render": "bun scripts/render-motion.ts",
-		"motion:verify": "python3 -B scripts/verify-motion.py"
+		"motion:verify": "python3 -B scripts/verify-motion.py",
+		"director:prepare": "bash scripts/prepare-director.sh",
+		"director:render": "bun scripts/render-motion.ts director",
+		"director:verify": "python3 -B scripts/verify-motion.py director"
 	},
 	"dependencies": {
 		"@remotion/animation-utils": "workspace:*",
@@ -17,6 +20,7 @@
 		"@remotion/captions": "workspace:*",
 		"@remotion/cli": "workspace:*",
 		"@remotion/effects": "workspace:*",
+		"@remotion/motion-blur": "workspace:*",
 		"@remotion/noise": "workspace:*",
 		"@remotion/paths": "workspace:*",
 		"@remotion/renderer": "workspace:*",
