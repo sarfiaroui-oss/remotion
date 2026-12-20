@@ -1,0 +1,10 @@
+# Code owners for security-critical workflows, CI verification gates, auth boundaries,
+# and engineering governance documentation in sarfiaroui-oss/remotion.
+
+/.github/workflows/ @sarfiaroui-oss
+/scripts/ci/ @sarfiaroui-oss
+/ci/ @sarfiaroui-oss
+/docs/engineering/ @sarfiaroui-oss
+/core/auth/ @sarfiaroui-oss
+/AGENTS.md @sarfiaroui-oss
+/CONTRIBUTING.md @sarfiaroui-oss
