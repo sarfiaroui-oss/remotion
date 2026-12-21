@@ -1,0 +1,31 @@
+{
+	"visuals": [
+		{
+			"creator": "Taj Mahal showcase contributors",
+			"source": "src/monument.tsx",
+			"license": "Repository license",
+			"kind": "Original procedural SVG illustrations, schematic diagrams and artistic visualizations"
+		}
+	],
+	"music": [
+		{
+			"creator": "Taj Mahal showcase contributors",
+			"source": "scripts/narrate.py",
+			"license": "Repository license",
+			"kind": "Original procedural music and ambience"
+		}
+	],
+	"narration": [
+		{
+			"creator": "Kokoro ONNX / Kokoro",
+			"source": "https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0",
+			"license": "Apache-2.0",
+			"kind": "Locally synthesized narration using am_michael, bm_george and af_heart"
+		}
+	],
+	"historicalReferences": [
+		"https://whc.unesco.org/en/list/252/",
+		"https://culture.gov.in/taj-mahal",
+		"https://tajmahal.gov.in/"
+	]
+}

@@ -1,0 +1,43 @@
+{
+	"name": "@remotion/taj-mahal-showcase",
+	"private": true,
+	"version": "4.0.547",
+	"scripts": {
+		"dev": "remotion studio src/index.tsx --no-open",
+		"produce": "bash scripts/produce.sh",
+		"check": "tsc --noEmit",
+		"test": "bun test tests",
+		"motion:prepare": "bash scripts/produce.sh motion-prepare",
+		"motion:render": "bun scripts/render-motion.ts",
+		"motion:verify": "python3 -B scripts/verify-motion.py",
+		"director:prepare": "bash scripts/prepare-director.sh",
+		"director:render": "bun scripts/render-motion.ts director",
+		"director:verify": "python3 -B scripts/verify-motion.py director"
+	},
+	"dependencies": {
+		"@remotion/animation-utils": "workspace:*",
+		"@remotion/bundler": "workspace:*",
+		"@remotion/captions": "workspace:*",
+		"@remotion/cli": "workspace:*",
+		"@remotion/effects": "workspace:*",
+		"@remotion/motion-blur": "workspace:*",
+		"@remotion/noise": "workspace:*",
+		"@remotion/paths": "workspace:*",
+		"@remotion/renderer": "workspace:*",
+		"@remotion/shapes": "workspace:*",
+		"@remotion/transitions": "workspace:*",
+		"@remotion/web-renderer": "workspace:*",
+		"react": "catalog:",
+		"react-dom": "catalog:",
+		"remotion": "workspace:*",
+		"three": "catalog:"
+	},
+	"devDependencies": {
+		"@types/bun": "catalog:",
+		"@types/react": "catalog:",
+		"@types/react-dom": "catalog:",
+		"@types/three": "catalog:",
+		"playwright": "catalog:",
+		"typescript": "catalog:"
+	}
+}
