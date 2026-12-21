@@ -50,7 +50,7 @@ export function validatePrBody(body) {
 	}
 
 	for (const section of REQUIRED_PR_SECTIONS) {
-		if (!body.includes(section)) {
+		if (!body.split(/\r?\n/).some((line) => line.trim() === section)) {
 			errors.push(`Missing required PR template section: ${section}`);
 		}
 	}
@@ -66,7 +66,9 @@ export function validatePrBody(body) {
 		}
 	}
 
-	const uncheckedMatches = body.match(/^\s*-\s*\[\s\]\s+.+$/gm);
+	if (!/^\s*[-*]\s+\[x\]\s+\S/im.test(body))
+		errors.push('Missing verified checklist evidence');
+	const uncheckedMatches = body.match(/^\s*[-*]\s*\[\s\]\s+.+$/gm);
 	if (uncheckedMatches && uncheckedMatches.length > 0) {
 		errors.push(
 			`Found ${uncheckedMatches.length} unchecked checklist item(s) in PR body`,
@@ -141,11 +143,18 @@ export function validateTestReport(report) {
 		return ['Test report JSON must be an object'];
 	}
 
-	const total = Number(report.total ?? 0);
-	const passed = Number(report.passed ?? 0);
-	const failed = Number(report.failed ?? 0);
-	const skipped = Number(report.skipped ?? 0);
-
+	const {total, passed, failed, skipped} = report;
+	if (
+		![total, passed, failed, skipped].every(
+			(n) => Number.isSafeInteger(n) && n >= 0,
+		)
+	) {
+		return ['All test counts must be nonnegative integers'];
+	}
+	if ('exitCode' in report && report.exitCode !== 0)
+		errors.push('Test process did not exit successfully');
+	if (total !== passed + failed + skipped)
+		errors.push('Inconsistent total test count');
 	if (!Number.isFinite(total) || total <= 0) {
 		errors.push(`Test report has 0 total tests (total=${report.total})`);
 	}

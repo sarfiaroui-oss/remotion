@@ -18,26 +18,39 @@ for (let i = 0; i < args.length; i += 1) {
 const bunBin = process.env.BUN_BIN || 'bun';
 const result = spawnSync(bunBin, ['test', ...testTargets], {
 	encoding: 'utf8',
-	env: process.env,
+	env: {...process.env, NO_COLOR: '1', FORCE_COLOR: '0'},
+	maxBuffer: 16 * 1024 * 1024,
 });
 
 const combined = `${result.stdout || ''}\n${result.stderr || ''}`;
 process.stdout.write(result.stdout || '');
 process.stderr.write(result.stderr || '');
 
-const passMatch = combined.match(/(\d+)\s+pass\b/);
-const failMatch = combined.match(/(\d+)\s+fail\b/);
-const skipMatch = combined.match(/(\d+)\s+skip\b/);
-
-const passed = passMatch ? Number(passMatch[1]) : 0;
-const failed = failMatch ? Number(failMatch[1]) : result.status === 0 ? 0 : 1;
-const skipped = skipMatch ? Number(skipMatch[1]) : 0;
-const total = passed + failed + skipped;
-
+const footer = combined.replace(/\x1b\[[0-9;]*m/g, '').trimEnd();
+const summary = footer.match(
+	/(?:^|\n)\s*(\d+) pass\s*\n(?:\s*(\d+) skip\s*\n)?\s*(\d+) fail[^]*?\nRan (\d+) tests? across (\d+) files?\.[^\n]*$/,
+);
+const passed = Number(summary?.[1] ?? 0);
+const skipped = Number(summary?.[2] ?? 0);
+const failed = Number(summary?.[3] ?? 1);
+const total = Number(summary?.[4] ?? 0);
+const valid =
+	summary &&
+	total > 0 &&
+	passed === total &&
+	skipped === 0 &&
+	failed === 0 &&
+	result.status === 0 &&
+	(!testTargets.length || Number(summary[5]) === testTargets.length);
+const exitCode = valid ? 0 : 1;
+if (!valid)
+	process.stderr.write(
+		'Incomplete, failing or inconsistent Bun test results\n',
+	);
 const report = {
 	runner: 'bun test',
 	timestamp: new Date().toISOString(),
-	exitCode: result.status ?? 1,
+	exitCode,
 	total,
 	passed,
 	failed,
@@ -49,4 +62,4 @@ if (outPath) {
 	writeFileSync(outPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
 }
 
-process.exit(result.status ?? 1);
+process.exitCode = exitCode;

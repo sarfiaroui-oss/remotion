@@ -1,22 +1,19 @@
-type FeatureCatalogEntry = {
-	id: string;
-	batch: number;
-	name: string;
-	endpoint: string;
-};
-
 import {R09_FEATURE_REGISTRY} from '../../platform/feature_registry';
 
 const R09_FEATURE_CATALOG = R09_FEATURE_REGISTRY.map((f) => ({
 	id: f.featureId,
 	batch: f.batch,
 	name: f.name,
-	endpoint: f.primaryRoute,
+	endpoint: f.primaryRoute + '/drafts',
 	alias: f.aliasRoute,
 }));
 
-export function renderUnifiedStudioHtml(): string {
-	const catalogJson = JSON.stringify(R09_FEATURE_CATALOG);
+export function renderUnifiedStudioHtml(nonce = ''): string {
+	if (!/^[a-z0-9-]*$/i.test(nonce)) throw new Error('Invalid script nonce');
+	const catalogJson = JSON.stringify(R09_FEATURE_CATALOG).replaceAll(
+		'<',
+		'\\u003c',
+	);
 
 	return [
 		'<!DOCTYPE html>',
@@ -24,7 +21,7 @@ export function renderUnifiedStudioHtml(): string {
 		'<head>',
 		'\t<meta charset="UTF-8" />',
 		'\t<meta name="viewport" content="width=device-width, initial-scale=1.0" />',
-		'\t<title>Remotion R09 Unified Studio Control Plane</title>',
+		'\t<title>Remotion Studio · Drafts</title>',
 		'\t<style>',
 		'\t\t:root {',
 		'\t\t\tcolor-scheme: dark;',
@@ -104,8 +101,8 @@ export function renderUnifiedStudioHtml(): string {
 		'</head>',
 		'<body>',
 		'\t<header>',
-		'\t\t<h1>Remotion R09 Unified Studio Control Plane</h1>',
-		'\t\t<span class="badge">Batches 1–11 · 55 Features · /studio/r09</span>',
+		'\t\t<h1>Remotion Studio · Drafts</h1>',
+		'\t\t<span class="badge">16 batches · 80 features · Draft compilation only</span>',
 		'\t</header>',
 		'\t<main class="container">',
 		'\t\t<section class="card">',
@@ -115,12 +112,12 @@ export function renderUnifiedStudioHtml(): string {
 		'\t\t\t\t\t<input id="apiKeyInput" type="password" placeholder="Optional x-api-key" autocomplete="off" />',
 		'\t\t\t\t</label>',
 		'\t\t\t\t<label>Bearer Token (Authorization: Bearer)',
-		'\t\t\t\t\t<input id="bearerInput" type="password" placeholder="Optional JWT / Bearer token" autocomplete="off" />',
+		'\t\t\t\t\t<input id="bearerInput" type="password" placeholder="Optional session token" autocomplete="off" />',
 		'\t\t\t\t</label>',
 		'\t\t\t\t<label>Batch Filter',
 		'\t\t\t\t\t<select id="batchSelect"></select>',
 		'\t\t\t\t</label>',
-		'\t\t\t\t<label>Feature (R09-F01..R09-F55)',
+		'\t\t\t\t<label>Feature (R09-F01..R09-F80)',
 		'\t\t\t\t\t<select id="featureSelect"></select>',
 		'\t\t\t\t</label>',
 		'\t\t\t</div>',
@@ -128,17 +125,17 @@ export function renderUnifiedStudioHtml(): string {
 		'\t\t</section>',
 		'\t\t<div class="grid-2">',
 		'\t\t\t<section class="card">',
-		'\t\t\t\t<h2>1. Entities (List / Create / Patch / Soft-Delete)</h2>',
+		'\t\t\t\t<h2>1. Composition drafts</h2>',
 		'\t\t\t\t<div class="row" style="margin-bottom:8px;">',
-		'\t\t\t\t\t<label>Entity ID (for Patch / Delete / Actions)',
+		'\t\t\t\t\t<label>Draft ID',
 		'\t\t\t\t\t\t<input id="entityIdInput" type="text" placeholder="entity_id" />',
 		'\t\t\t\t\t</label>',
 		'\t\t\t\t</div>',
 		'\t\t\t\t<label>JSON Payload',
-		'\t\t\t\t\t<textarea id="payloadInput">{"title": "R09 Studio Entity", "width": 1920, "height": 1080, "fps": 30}</textarea>',
+		'\t\t\t\t\t<textarea id="payloadInput">{"title": "My composition", "width": 1920, "height": 1080, "fps": 30}</textarea>',
 		'\t\t\t\t</label>',
 		'\t\t\t\t<div class="row" style="margin-top:10px;">',
-		'\t\t\t\t\t<button id="btnList">List (GET)</button>',
+		'\t\t\t\t\t<button id="btnList">List drafts</button><button id="btnGet">Load by ID</button>',
 		'\t\t\t\t\t<button id="btnCreate">Create (POST)</button>',
 		'\t\t\t\t\t<button id="btnPatch" class="secondary">Patch (PATCH)</button>',
 		'\t\t\t\t\t<button id="btnDelete" class="danger">Soft-Delete (DELETE)</button>',
@@ -146,20 +143,20 @@ export function renderUnifiedStudioHtml(): string {
 		'\t\t\t\t<pre id="entityOutput">Ready.</pre>',
 		'\t\t\t</section>',
 		'\t\t\t<section class="card">',
-		'\t\t\t\t<h2>2. Execute & Compile Artifact + Viewer</h2>',
+		'\t\t\t\t<h2>2. Compile source or a manifest</h2>',
 		'\t\t\t\t<div class="row">',
-		'\t\t\t\t\t<button id="btnExecute">Execute (POST /:id/execute)</button>',
+		'\t\t\t\t\t<button id="btnExecute">Compile saved draft</button>',
 		'\t\t\t\t\t<button id="btnArtifacts" class="secondary">Load Artifacts (GET /:id/artifacts)</button>',
 		'\t\t\t\t</div>',
 		'\t\t\t\t<pre id="artifactOutput">No artifact compiled yet.</pre>',
 		'\t\t\t</section>',
 		'\t\t\t<section class="card">',
 		'\t\t\t\t<h2>3. Verify Cryptographic Signature</h2>',
-		'\t\t\t\t<label>Signature / Verification Body (JSON)',
-		'\t\t\t\t\t<textarea id="verifyInput">{"signature": "", "algorithm": "HMAC-SHA256"}</textarea>',
+		'\t\t\t\t<label>Version used for changes',
+		'\t\t\t\t\t<input type="number" readonly id="versionInput" />',
 		'\t\t\t\t</label>',
 		'\t\t\t\t<div class="row" style="margin-top:10px;">',
-		'\t\t\t\t\t<button id="btnVerify">Verify (POST /:id/verify)</button>',
+		'\t\t\t\t\t<button id="btnVerify">Verify saved artifacts</button>',
 		'\t\t\t\t</div>',
 		'\t\t\t\t<pre id="verifyOutput">Ready to verify.</pre>',
 		'\t\t\t</section>',
@@ -190,209 +187,106 @@ export function renderUnifiedStudioHtml(): string {
 		'\t\t\t</section>',
 		'\t\t</div>',
 		'\t</main>',
-		'\t<script>',
-		'\t\t(function () {',
-		'\t\t\tvar FEATURES = ' + catalogJson + ';',
-		'\t\t\tvar batchSelect = document.getElementById("batchSelect");',
-		'\t\t\tvar featureSelect = document.getElementById("featureSelect");',
-		'\t\t\tvar endpointHint = document.getElementById("endpointHint");',
-		'\t\t\tvar apiKeyInput = document.getElementById("apiKeyInput");',
-		'\t\t\tvar bearerInput = document.getElementById("bearerInput");',
-		'\t\t\tvar entityIdInput = document.getElementById("entityIdInput");',
-		'\t\t\tvar payloadInput = document.getElementById("payloadInput");',
-		'\t\t\tvar verifyInput = document.getElementById("verifyInput");',
-		'\t\t\tvar sseController = null;',
-		'',
-		'\t\t\tfunction buildAuthHeaders(includeJson) {',
-		'\t\t\t\tvar headers = {};',
-		'\t\t\t\tif (includeJson) { headers["Content-Type"] = "application/json"; }',
-		'\t\t\t\tvar apiKey = apiKeyInput.value.trim();',
-		'\t\t\t\tvar bearer = bearerInput.value.trim();',
-		'\t\t\t\tif (apiKey) { headers["x-api-key"] = apiKey; }',
-		'\t\t\t\tif (bearer) { headers["Authorization"] = bearer.indexOf("Bearer ") === 0 ? bearer : "Bearer " + bearer; }',
-		'\t\t\t\treturn headers;',
-		'\t\t\t}',
-		'',
-		'\t\t\tfunction getSelectedFeature() {',
-		'\t\t\t\tvar id = featureSelect.value;',
-		'\t\t\t\tfor (var i = 0; i < FEATURES.length; i++) {',
-		'\t\t\t\t\tif (FEATURES[i].id === id) { return FEATURES[i]; }',
-		'\t\t\t\t}',
-		'\t\t\t\treturn FEATURES[0];',
-		'\t\t\t}',
-		'',
-		'\t\t\tfunction renderBatches() {',
-		'\t\t\t\tvar allOpt = document.createElement("option");',
-		'\t\t\t\tallOpt.value = "all";',
-		'\t\t\t\tallOpt.textContent = "All Batches (55 features)";',
-		'\t\t\t\tbatchSelect.appendChild(allOpt);',
-		'\t\t\t\tfor (var b = 1; b <= 11; b++) {',
-		'\t\t\t\t\tvar opt = document.createElement("option");',
-		'\t\t\t\t\topt.value = String(b);',
-		'\t\t\t\t\topt.textContent = "Batch " + String(b);',
-		'\t\t\t\t\tbatchSelect.appendChild(opt);',
-		'\t\t\t\t}',
-		'\t\t\t}',
-		'',
-		'\t\t\tfunction renderFeatures() {',
-		'\t\t\t\tvar filter = batchSelect.value;',
-		'\t\t\t\tfeatureSelect.innerHTML = "";',
-		'\t\t\t\tfor (var i = 0; i < FEATURES.length; i++) {',
-		'\t\t\t\t\tvar f = FEATURES[i];',
-		'\t\t\t\t\tif (filter !== "all" && String(f.batch) !== filter) { continue; }',
-		'\t\t\t\t\tvar opt = document.createElement("option");',
-		'\t\t\t\t\topt.value = f.id;',
-		'\t\t\t\t\topt.textContent = f.id + " · B" + f.batch + " · " + f.name;',
-		'\t\t\t\t\tfeatureSelect.appendChild(opt);',
-		'\t\t\t\t}',
-		'\t\t\t\tupdateHint();',
-		'\t\t\t}',
-		'',
-		'\t\t\tfunction updateHint() {',
-		'\t\t\t\tvar f = getSelectedFeature();',
-		'\t\t\t\tendpointHint.textContent = "Active endpoint: " + f.endpoint + " (" + f.id + " · Batch " + f.batch + ")";',
-		'\t\t\t}',
-		'',
-		'\t\t\tfunction parseJsonBox(el) {',
-		'\t\t\t\tvar text = el.value.trim();',
-		'\t\t\t\tif (!text) { return {}; }',
-		'\t\t\t\treturn JSON.parse(text);',
-		'\t\t\t}',
-		'',
-		'\t\t\tfunction writeJson(el, data) {',
-		'\t\t\t\tel.textContent = typeof data === "string" ? data : JSON.stringify(data, null, 2);',
-		'\t\t\t}',
-		'',
-		'\t\t\tasync function apiFetch(url, method, body, targetEl) {',
-		'\t\t\t\ttry {',
-		'\t\t\t\t\tvar init = { method: method, headers: buildAuthHeaders(body !== undefined) };',
-		'\t\t\t\t\tif (body !== undefined) { init.body = JSON.stringify(body); }',
-		'\t\t\t\t\tvar res = await fetch(url, init);',
-		'\t\t\t\t\tvar text = await res.text();',
-		'\t\t\t\t\tvar parsed = text;',
-		'\t\t\t\t\ttry { parsed = JSON.parse(text); } catch (e) {}',
-		'\t\t\t\t\twriteJson(targetEl, { status: res.status, ok: res.ok, url: url, data: parsed });',
-		'\t\t\t\t} catch (err) {',
-		'\t\t\t\t\twriteJson(targetEl, { error: String(err), url: url });',
-		'\t\t\t\t}',
-		'\t\t\t}',
-		'',
-		'\t\t\tfunction requireEntityId(targetEl) {',
-		'\t\t\t\tvar id = entityIdInput.value.trim();',
-		'\t\t\t\tif (!id) {',
-		'\t\t\t\t\twriteJson(targetEl, { error: "Please enter an Entity ID first." });',
-		'\t\t\t\t\treturn "";',
-		'\t\t\t\t}',
-		'\t\t\t\treturn encodeURIComponent(id);',
-		'\t\t\t}',
-		'',
-		'\t\t\tbatchSelect.addEventListener("change", renderFeatures);',
-		'\t\t\tfeatureSelect.addEventListener("change", updateHint);',
-		'',
-		'\t\t\tdocument.getElementById("btnList").addEventListener("click", function () {',
-		'\t\t\t\tapiFetch(getSelectedFeature().endpoint, "GET", undefined, document.getElementById("entityOutput"));',
-		'\t\t\t});',
-		'\t\t\tdocument.getElementById("btnCreate").addEventListener("click", function () {',
-		'\t\t\t\tvar el = document.getElementById("entityOutput");',
-		'\t\t\t\ttry { apiFetch(getSelectedFeature().endpoint, "POST", parseJsonBox(payloadInput), el); } catch (err) { writeJson(el, String(err)); }',
-		'\t\t\t});',
-		'\t\t\tdocument.getElementById("btnPatch").addEventListener("click", function () {',
-		'\t\t\t\tvar el = document.getElementById("entityOutput");',
-		'\t\t\t\tvar id = requireEntityId(el);',
-		'\t\t\t\tif (!id) { return; }',
-		'\t\t\t\ttry { apiFetch(getSelectedFeature().endpoint + "/" + id, "PATCH", parseJsonBox(payloadInput), el); } catch (err) { writeJson(el, String(err)); }',
-		'\t\t\t});',
-		'\t\t\tdocument.getElementById("btnDelete").addEventListener("click", function () {',
-		'\t\t\t\tvar el = document.getElementById("entityOutput");',
-		'\t\t\t\tvar id = requireEntityId(el);',
-		'\t\t\t\tif (!id) { return; }',
-		'\t\t\t\tapiFetch(getSelectedFeature().endpoint + "/" + id, "DELETE", undefined, el);',
-		'\t\t\t});',
-		'\t\t\tdocument.getElementById("btnExecute").addEventListener("click", function () {',
-		'\t\t\t\tvar el = document.getElementById("artifactOutput");',
-		'\t\t\t\tvar id = requireEntityId(el);',
-		'\t\t\t\tif (!id) { return; }',
-		'\t\t\t\ttry { apiFetch(getSelectedFeature().endpoint + "/" + id + "/execute", "POST", parseJsonBox(payloadInput), el); } catch (err) { writeJson(el, String(err)); }',
-		'\t\t\t});',
-		'\t\t\tdocument.getElementById("btnArtifacts").addEventListener("click", function () {',
-		'\t\t\t\tvar el = document.getElementById("artifactOutput");',
-		'\t\t\t\tvar id = requireEntityId(el);',
-		'\t\t\t\tif (!id) { return; }',
-		'\t\t\t\tapiFetch(getSelectedFeature().endpoint + "/" + id + "/artifacts", "GET", undefined, el);',
-		'\t\t\t});',
-		'\t\t\tdocument.getElementById("btnVerify").addEventListener("click", function () {',
-		'\t\t\t\tvar el = document.getElementById("verifyOutput");',
-		'\t\t\t\tvar id = requireEntityId(el);',
-		'\t\t\t\tif (!id) { return; }',
-		'\t\t\t\ttry { apiFetch(getSelectedFeature().endpoint + "/" + id + "/verify", "POST", parseJsonBox(verifyInput), el); } catch (err) { writeJson(el, String(err)); }',
-		'\t\t\t});',
-		'\t\t\tdocument.getElementById("btnRuns").addEventListener("click", function () {',
-		'\t\t\t\tvar el = document.getElementById("runsOutput");',
-		'\t\t\t\tvar id = requireEntityId(el);',
-		'\t\t\t\tif (!id) { return; }',
-		'\t\t\t\tapiFetch(getSelectedFeature().endpoint + "/" + id + "/runs", "GET", undefined, el);',
-		'\t\t\t});',
-		'\t\t\tdocument.getElementById("btnUsage").addEventListener("click", function () {',
-		'\t\t\t\tapiFetch("/api/v2/remotion/usage", "GET", undefined, document.getElementById("opsOutput"));',
-		'\t\t\t});',
-		'\t\t\tdocument.getElementById("btnAudit").addEventListener("click", function () {',
-		'\t\t\t\tapiFetch("/api/v2/remotion/audit/verify", "GET", undefined, document.getElementById("opsOutput"));',
-		'\t\t\t});',
-		'\t\t\tdocument.getElementById("btnOpenApi").addEventListener("click", function () {',
-		'\t\t\t\tapiFetch("/api/v2/remotion/openapi.json", "GET", undefined, document.getElementById("opsOutput"));',
-		'\t\t\t});',
-		'',
-		'\t\t\tdocument.getElementById("btnSseStart").addEventListener("click", async function () {',
-		'\t\t\t\tvar statusEl = document.getElementById("sseStatus");',
-		'\t\t\t\tvar outEl = document.getElementById("sseOutput");',
-		'\t\t\t\tif (sseController) { sseController.abort(); }',
-		'\t\t\t\tsseController = new AbortController();',
-		'\t\t\t\tstatusEl.textContent = "Connecting...";',
-		'\t\t\t\tstatusEl.className = "muted";',
-		'\t\t\t\toutEl.textContent = "";',
-		'\t\t\t\ttry {',
-		'\t\t\t\t\tvar res = await fetch("/api/v2/remotion/events/stream", {',
-		'\t\t\t\t\t\tmethod: "GET",',
-		'\t\t\t\t\t\theaders: buildAuthHeaders(false),',
-		'\t\t\t\t\t\tsignal: sseController.signal,',
-		'\t\t\t\t\t});',
-		'\t\t\t\t\tif (!res.ok || !res.body) {',
-		'\t\t\t\t\t\tstatusEl.textContent = "HTTP " + res.status;',
-		'\t\t\t\t\t\tstatusEl.className = "status-err";',
-		'\t\t\t\t\t\treturn;',
-		'\t\t\t\t\t}',
-		'\t\t\t\t\tstatusEl.textContent = "Connected";',
-		'\t\t\t\t\tstatusEl.className = "status-ok";',
-		'\t\t\t\t\tvar reader = res.body.getReader();',
-		'\t\t\t\t\tvar decoder = new TextDecoder();',
-		'\t\t\t\t\twhile (true) {',
-		'\t\t\t\t\t\tvar chunk = await reader.read();',
-		'\t\t\t\t\t\tif (chunk.done) { break; }',
-		'\t\t\t\t\t\toutEl.textContent = decoder.decode(chunk.value, { stream: true }) + outEl.textContent;',
-		'\t\t\t\t\t}',
-		'\t\t\t\t} catch (err) {',
-		'\t\t\t\t\tif (err && err.name === "AbortError") {',
-		'\t\t\t\t\t\tstatusEl.textContent = "Disconnected";',
-		'\t\t\t\t\t\tstatusEl.className = "muted";',
-		'\t\t\t\t\t} else {',
-		'\t\t\t\t\t\tstatusEl.textContent = "Stream error";',
-		'\t\t\t\t\t\tstatusEl.className = "status-err";',
-		'\t\t\t\t\t\toutEl.textContent = String(err) + "\\n" + outEl.textContent;',
-		'\t\t\t\t\t}',
-		'\t\t\t\t}',
-		'\t\t\t});',
-		'\t\t\tdocument.getElementById("btnSseStop").addEventListener("click", function () {',
-		'\t\t\t\tif (sseController) {',
-		'\t\t\t\t\tsseController.abort();',
-		'\t\t\t\t\tsseController = null;',
-		'\t\t\t\t}',
-		'\t\t\t});',
-		'',
-		'\t\t\trenderBatches();',
-		'\t\t\trenderFeatures();',
-		'\t\t})();',
-		'\t</script>',
-		'</body>',
-		'</html>',
+		`<script nonce="${nonce}">
+(()=>{
+ const features=${catalogJson};
+ const el=id=>document.getElementById(id);
+ const batch=el("batchSelect"), feature=el("featureSelect"), id=el("entityIdInput"), version=el("versionInput"), input=el("payloadInput");
+ const active=()=>features.find(f=>f.id===feature.value);
+ let retry=null,controller=null,generation=0,working=false;
+ function reset(){
+ generation++; retry=null; version.value=""; id.value=""; input.value=input.defaultValue;
+ if(controller)controller.abort();
+ for(const node of document.querySelectorAll("pre"))node.textContent="Ready.";
+ el("endpointHint").textContent=active().endpoint+" · Compiles a draft. Does not submit a render job.";
+ history.replaceState(null,"","#"+active().id);
+ }
+ function select(chosen){
+ feature.replaceChildren();
+ for(const f of features)if(!batch.value||String(f.batch)===batch.value)feature.add(new Option(f.id+" · "+f.name,f.id));
+ if(features.some(f=>f.id===chosen))feature.value=chosen;
+ reset();
+ }
+ batch.add(new Option("All "+features.length+" features",""));
+ for(const n of new Set(features.map(f=>f.batch)))batch.add(new Option("Batch "+n,String(n)));
+ batch.onchange=()=>select(null); feature.onchange=reset; id.oninput=()=>{version.value="";retry=null;};
+ select(location.hash.slice(1));
+ for(const key of ["apiKeyInput","bearerInput"])el(key).oninput=reset;
+ function options(){
+ const api=el("apiKeyInput").value.trim(), token=el("bearerInput").value.trim();
+ if(api&&token)throw Error("Use only one credential.");
+ const headers={};
+ if(api)headers["x-api-key"]=api;
+ if(token)headers.Authorization=token.startsWith("Bearer ")?token:"Bearer "+token;
+ return {headers,credentials:token||api?"omit":"same-origin",redirect:"error"};
+ }
+ function bind(button,target,method,path,withBody=false){
+ el(button).onclick=async()=>{
+ const output=el(target), epoch=generation;
+ if(working)return;
+ working=true;
+ output.setAttribute("aria-live","polite");
+ output.textContent="Loading…";
+ try{
+ const init=options();
+ init.method=method;
+ if(path.includes(":id")&&!/^[0-9a-f-]{36}$/i.test(id.value.trim()))throw Error("Enter a valid draft ID.");
+ const url=path.startsWith("/")?path:active().endpoint+path.replace(":id","/"+id.value.trim());
+ if(withBody){init.headers["Content-Type"]="application/json";init.body=JSON.stringify(JSON.parse(input.value));}
+ if(method!=="GET" && button!=="btnVerify"){
+ if(path.includes(":id")){
+ if(!version.value)throw Error("Load the current draft before changing it.");
+ init.headers["If-Match"]=JSON.stringify(version.value);
+ }
+ const fingerprint=JSON.stringify([url,method,init.body,version.value]);
+ if(!retry||retry.fingerprint!==fingerprint)retry={fingerprint,key:crypto.randomUUID()};
+ init.headers["Idempotency-Key"]=retry.key;
+ }
+ const res=await fetch(url,init);
+ const data=await res.json();
+ if(epoch!==generation)return;
+ if(res.ok){
+ if(method!=="GET")retry=null;
+ if(data.id){id.value=data.id;version.value=data.version;if(data.payload)input.value=JSON.stringify(data.payload,null,2);}
+ if(data.action==="deleted"){id.value="";version.value="";}
+ output.textContent=data.items?.length===0?"No drafts yet. Create one to begin.":JSON.stringify(data,null,2);
+ }else{output.textContent=res.status+" · "+data.code+(res.status===409?" · Load the latest version before retrying.":"");}
+ }catch(error){if(epoch===generation)output.textContent=error.message;}
+ finally{working=false;}
+ };
+ }
+ bind("btnList","entityOutput","GET","");
+ bind("btnGet","entityOutput","GET",":id");
+ bind("btnCreate","entityOutput","POST","",true);
+ bind("btnPatch","entityOutput","PATCH",":id",true);
+ bind("btnDelete","entityOutput","DELETE",":id");
+ bind("btnExecute","artifactOutput","POST",":id/execute");
+ bind("btnArtifacts","artifactOutput","GET",":id/artifacts");
+ bind("btnVerify","verifyOutput","POST",":id/verify");
+ bind("btnRuns","runsOutput","GET",":id/runs");
+ bind("btnUsage","opsOutput","GET","/api/v2/remotion/usage");
+ bind("btnAudit","opsOutput","GET","/api/v2/remotion/audit/verify");
+ bind("btnOpenApi","opsOutput","GET","/api/v2/remotion/openapi.json");
+ el("btnSseStop").onclick=()=>controller?.abort();
+ el("btnSseStart").onclick=async()=>{
+ if(controller)controller.abort();
+ const current=controller=new AbortController();
+ const status=el("sseStatus"),out=el("sseOutput");
+ status.textContent="Connecting…";out.textContent="";
+ try{
+ const res=await fetch("/api/v2/remotion/events/stream",{...options(),signal:current.signal});
+ if(!res.ok)throw Error("HTTP "+res.status);
+ if(current.signal.aborted)return;
+ status.textContent="Connected";
+ for await(const block of res.body.pipeThrough(new TextDecoderStream())){
+ if(current.signal.aborted)return;
+ out.textContent=(out.textContent+block).slice(-16000);
+ }
+ status.textContent="Disconnected";
+ }catch(error){if(current===controller)status.textContent=current.signal.aborted?"Disconnected":error.message;}
+ };
+})();
+</script>`,
+		'</body></html>',
 	].join('\n');
 }

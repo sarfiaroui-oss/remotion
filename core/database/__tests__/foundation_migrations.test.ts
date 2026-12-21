@@ -6,12 +6,12 @@ import {renderUnifiedStudioHtml} from '../../ui/studio/renderUnifiedStudioHtml';
 import {R09UnifiedDatabase} from '../r09_unified_store';
 
 describe('Foundation 80-PR Shared Layer', () => {
-	it('applies all 17 SQLite WAL migrations cleanly', () => {
+	it('applies all 18 SQLite migrations cleanly', () => {
 		const migrationsDir = resolve(import.meta.dir, '../migrations');
 		const sqlFiles = readdirSync(migrationsDir).filter((f) =>
 			f.endsWith('.sql'),
 		);
-		expect(sqlFiles.length).toBe(17);
+		expect(sqlFiles.length).toBe(18);
 
 		const db = new R09UnifiedDatabase(':memory:');
 		try {

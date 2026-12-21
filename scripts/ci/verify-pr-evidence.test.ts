@@ -112,3 +112,22 @@ describe('verify-pr-evidence.mjs', () => {
 		).toBeGreaterThan(0);
 	});
 });
+
+test('rejects missing, coerced, negative and inconsistent evidence', () => {
+	const ok = {passed: 2, failed: 0, skipped: 0, total: 2};
+	for (const bad of [
+		{passed: 2, total: 2},
+		{...ok, failed: -1},
+		{...ok, total: '2'},
+		{...ok, passed: 1.5, total: 1.5},
+		{...ok, exitCode: 1},
+	]) {
+		expect(validateTestReport(bad).length).toBeGreaterThan(0);
+	}
+	expect(
+		validatePrBody(VALID_PR_BODY.replaceAll('[x]', '')).length,
+	).toBeGreaterThan(0);
+	expect(
+		validatePrBody(VALID_PR_BODY.replace('## Summary', '### Summary')).length,
+	).toBeGreaterThan(0);
+});

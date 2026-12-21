@@ -38,9 +38,23 @@ export class R09Batch2Database extends R09Batch1Database {
 		);
 		const sql = readFileSync(migrationPath, 'utf8');
 		this.db.exec(sql);
+		this.db
+			.transaction(() => {
+				const columns = this.db
+					.query<{name: string}, []>(
+						'PRAGMA table_info(remotion_transactional_outbox)',
+					)
+					.all();
+				if (!columns.some((c) => c.name === 'feature_id'))
+					this.db.exec(
+						'ALTER TABLE remotion_transactional_outbox ADD COLUMN feature_id TEXT',
+					);
+			})
+			.immediate();
 	}
 
 	enqueueOutbox(input: {
+		featureId?: string;
 		tenantId: string;
 		entityId: string;
 		eventType: string;
@@ -52,12 +66,13 @@ export class R09Batch2Database extends R09Batch1Database {
 		this.db
 			.query(
 				`INSERT INTO remotion_transactional_outbox
-				 (outbox_id, tenant_id, entity_id, event_type, payload_json, status, attempts, created_at, dispatched_at)
-				 VALUES (?, ?, ?, ?, ?, 'PENDING', 0, ?, NULL)`,
+				 (outbox_id, tenant_id, feature_id, entity_id, event_type, payload_json, status, attempts, created_at, dispatched_at)
+				 VALUES (?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, NULL)`,
 			)
 			.run(
 				outboxId,
 				input.tenantId,
+				input.featureId ?? null,
 				input.entityId,
 				input.eventType,
 				payloadJson,
@@ -77,50 +92,54 @@ export class R09Batch2Database extends R09Batch1Database {
 	}
 
 	replayPendingOutbox(tenantId: string, limit = 50): OutboxEntry[] {
-		const rows = this.db
-			.query(
-				`SELECT outbox_id, tenant_id, entity_id, event_type, payload_json, status, attempts, created_at, dispatched_at
+		return this.db
+			.transaction(() => {
+				const rows = this.db
+					.query(
+						`SELECT outbox_id, tenant_id, entity_id, event_type, payload_json, status, attempts, created_at, dispatched_at
 				 FROM remotion_transactional_outbox
 				 WHERE tenant_id = ? AND status = 'PENDING'
 				 ORDER BY created_at ASC
 				 LIMIT ?`,
-			)
-			.all(tenantId, Math.max(1, Math.min(200, limit))) as Array<{
-			outbox_id: string;
-			tenant_id: string;
-			entity_id: string;
-			event_type: string;
-			payload_json: string;
-			status: string;
-			attempts: number;
-			created_at: string;
-			dispatched_at: string | null;
-		}>;
+					)
+					.all(tenantId, Math.max(1, Math.min(200, limit))) as Array<{
+					outbox_id: string;
+					tenant_id: string;
+					entity_id: string;
+					event_type: string;
+					payload_json: string;
+					status: string;
+					attempts: number;
+					created_at: string;
+					dispatched_at: string | null;
+				}>;
 
-		const now = new Date().toISOString();
-		const dispatched: OutboxEntry[] = [];
-		for (const r of rows) {
-			const nextAttempts = r.attempts + 1;
-			this.db
-				.query(
-					`UPDATE remotion_transactional_outbox
+				const now = new Date().toISOString();
+				const dispatched: OutboxEntry[] = [];
+				for (const r of rows) {
+					const nextAttempts = r.attempts + 1;
+					this.db
+						.query(
+							`UPDATE remotion_transactional_outbox
 					 SET status = 'DISPATCHED', attempts = ?, dispatched_at = ?
 					 WHERE outbox_id = ? AND tenant_id = ?`,
-				)
-				.run(nextAttempts, now, r.outbox_id, tenantId);
-			dispatched.push({
-				outboxId: r.outbox_id,
-				tenantId: r.tenant_id,
-				entityId: r.entity_id,
-				eventType: r.event_type,
-				payload: JSON.parse(r.payload_json),
-				status: 'DISPATCHED',
-				attempts: nextAttempts,
-				createdAt: r.created_at,
-				dispatchedAt: now,
-			});
-		}
-		return dispatched;
+						)
+						.run(nextAttempts, now, r.outbox_id, tenantId);
+					dispatched.push({
+						outboxId: r.outbox_id,
+						tenantId: r.tenant_id,
+						entityId: r.entity_id,
+						eventType: r.event_type,
+						payload: JSON.parse(r.payload_json),
+						status: 'DISPATCHED',
+						attempts: nextAttempts,
+						createdAt: r.created_at,
+						dispatchedAt: now,
+					});
+				}
+				return dispatched;
+			})
+			.immediate();
 	}
 }
 
