@@ -14,7 +14,7 @@ node scripts/ci/check-foundation.mjs
 bun core/platform/studio.e2e.ts
 ```
 
-Point CHROME_BIN at the system Chrome executable or install the matching browser with `bunx playwright install chromium`. The Foundation command reads the Git index. Stage new files first. It checks formatting, both shared TypeScript projects, every isolated project, discovered suites and their structured results. A missing required suite, a skipped case or an inconsistent test count fails the gate. The same command bundles the Bun server and checks the packaged migrations. The browser test uses a disposable local database and ephemeral credentials. See [service operations](foundation.md).
+Point CHROME_BIN at the system Chrome executable or install the matching browser with `bunx playwright install chromium`. The Foundation command reads the Git index. Stage new files first. It checks formatting, both shared TypeScript projects, every isolated project, discovered suites and their structured results. It also requires at least 85% aggregate executable line coverage from the LCOV report. A missing required suite, a skipped case or an inconsistent test count fails the gate. The same command bundles the Bun server and checks the packaged migrations. The browser test uses a disposable local database and ephemeral credentials. See [service operations](foundation.md).
 
 Run the monorepo checks separately. Install the platform dependencies from the Install and Test workflow, including Go, PHP and the sample media. Generate the workspace types before checking a clean tree.
 

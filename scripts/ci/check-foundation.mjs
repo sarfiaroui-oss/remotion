@@ -1,7 +1,8 @@
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, rmSync, cpSync} from 'node:fs';
+import {readFileSync, mkdtempSync, rmSync, cpSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
+import {lineCoverage} from './verify-pr-evidence.mjs';
 
 // Resolve every checked-in module, including isolated branches outside core.
 const files = execFileSync('git', ['ls-files', '-z'], {
@@ -26,6 +27,7 @@ const suites = files.filter(
 );
 for (const required of [
 	'core/platform/foundation.test.ts',
+	'core/database/__tests__/feature_stores.test.ts',
 	'core/database/__tests__/foundation_migrations.test.ts',
 	'core/auth/remotion_auth_guard.test.ts',
 	'scripts/ci/verify-pr-evidence.test.ts',
@@ -67,9 +69,14 @@ try {
 		'scripts/ci/run-tests-json.mjs',
 		'--out',
 		report,
+		'--coverage-dir',
+		out,
 		...suites.map((file) => './' + file),
 	]);
 	run('node', ['scripts/ci/verify-pr-evidence.mjs', '--test-report', report]);
+	const coverage = lineCoverage(readFileSync(join(out, 'lcov.info'), 'utf8'));
+	console.log('Measured line coverage ' + coverage.toFixed(2) + '%');
+	if (coverage < 85) throw new Error('Line coverage below the 85% threshold');
 	run('bun', [
 		'build',
 		'core/platform/server.ts',

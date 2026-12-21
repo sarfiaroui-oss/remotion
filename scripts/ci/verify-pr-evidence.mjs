@@ -43,6 +43,43 @@ const FORBIDDEN_DIFF_PATTERNS = [
 	},
 ];
 
+// Use executable lines as weights. Averaging per-file percentages would give
+// a one-line module the same influence as the entire persistence layer.
+export function lineCoverage(lcov) {
+	const seen = new Set();
+	let hit = 0,
+		total = 0;
+	const records = lcov.trim().split(/^end_of_record\r?$/m);
+	if (records.pop().trim()) throw new Error('Incomplete coverage file');
+	for (const row of records) {
+		const field = (name) => {
+			const matches = row
+				.split(/\r?\n/)
+				.filter((l) => l.startsWith(name + ':'));
+			if (matches.length !== 1)
+				throw new Error('Expected one coverage field ' + name);
+			return matches[0].slice(name.length + 1);
+		};
+		const file = field('SF');
+		const lines = field('LF'),
+			covered = field('LH');
+		if (
+			!file ||
+			seen.has(file) ||
+			!/^\d+$/.test(lines) ||
+			!/^\d+$/.test(covered) ||
+			Number(covered) > Number(lines)
+		)
+			throw new Error('Invalid coverage counters or source');
+		seen.add(file);
+		hit += Number(covered);
+		total += Number(lines);
+	}
+	if (!total || !Number.isSafeInteger(total))
+		throw new Error('No usable line coverage');
+	return (hit * 100) / total;
+}
+
 export function validatePrBody(body) {
 	const errors = [];
 	if (typeof body !== 'string' || body.trim().length === 0) {

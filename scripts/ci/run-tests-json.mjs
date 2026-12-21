@@ -4,19 +4,24 @@ import {writeFileSync} from 'node:fs';
 
 const args = process.argv.slice(2);
 let outPath = null;
+let coverageDir = null;
 const testTargets = [];
 
 for (let i = 0; i < args.length; i += 1) {
 	if (args[i] === '--out' && args[i + 1]) {
 		outPath = args[i + 1];
 		i += 1;
+	} else if (args[i] === '--coverage-dir' && args[i + 1]) {
+		coverageDir = args[++i];
 	} else {
 		testTargets.push(args[i]);
 	}
 }
 
-const bunBin = process.env.BUN_BIN || 'bun';
-const result = spawnSync(bunBin, ['test', ...testTargets], {
+const flags = coverageDir
+	? ['--coverage', '--coverage-reporter=lcov', '--coverage-dir', coverageDir]
+	: [];
+const result = spawnSync('bun', ['test', ...flags, ...testTargets], {
 	encoding: 'utf8',
 	env: {...process.env, NO_COLOR: '1', FORCE_COLOR: '0'},
 	maxBuffer: 16 * 1024 * 1024,

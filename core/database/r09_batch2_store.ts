@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {
 	canonicalSha256,
+	commitDeletion,
+	requireFeatureTenant,
 	DomainHttpError,
 	type EntityRecord,
 	R09Batch1Database,
@@ -225,14 +227,17 @@ export class R09Batch2EntityRepository<TPayload> {
 		return row ? this.mapRow(row) : null;
 	}
 
-	getRawById(id: string): EntityRecord<TPayload> | null {
+	getRawById(
+		id: string,
+		tenantId: string | null = null,
+	): EntityRecord<TPayload> | null {
 		const row = this.db
 			.query(
 				`SELECT id, tenant_id, idempotency_key, status, payload_json, audit_checksum, version, deleted_at, created_at, updated_at
 				 FROM ${this.table}
-				 WHERE id = ?`,
+				 WHERE id = ? AND tenant_id = ?`,
 			)
-			.get(id) as {
+			.get(id, requireFeatureTenant(tenantId)) as {
 			id: string;
 			tenant_id: string;
 			idempotency_key: string;
@@ -326,19 +331,12 @@ export class R09Batch2EntityRepository<TPayload> {
 		status: string;
 		payload: TPayload;
 	}): EntityRecord<TPayload> {
-		const raw = this.getRawById(input.id);
+		const raw = this.getRawById(input.id, input.tenantId);
 		if (!raw) {
 			throw new DomainHttpError(
 				404,
 				'NOT_FOUND',
 				`Entity ${input.id} not found`,
-			);
-		}
-		if (raw.tenantId !== input.tenantId) {
-			throw new DomainHttpError(
-				403,
-				'TENANT_MISMATCH',
-				'Cross-tenant mutation is forbidden',
 			);
 		}
 		if (raw.deletedAt !== null) {
@@ -396,17 +394,14 @@ export class R09Batch2EntityRepository<TPayload> {
 		};
 	}
 
-	softDelete(tenantId: string, id: string): EntityRecord<TPayload> {
-		const raw = this.getRawById(id);
+	softDelete(
+		tenantId: string,
+		id: string,
+		expectedVersion: number | null = null,
+	): EntityRecord<TPayload> {
+		const raw = this.getRawById(id, tenantId);
 		if (!raw) {
 			throw new DomainHttpError(404, 'NOT_FOUND', `Entity ${id} not found`);
-		}
-		if (raw.tenantId !== tenantId) {
-			throw new DomainHttpError(
-				403,
-				'TENANT_MISMATCH',
-				'Cross-tenant deletion is forbidden',
-			);
 		}
 		if (raw.deletedAt !== null) {
 			throw new DomainHttpError(
@@ -415,21 +410,6 @@ export class R09Batch2EntityRepository<TPayload> {
 				`Entity ${id} has already been soft-deleted`,
 			);
 		}
-		const now = new Date().toISOString();
-		const nextVersion = raw.version + 1;
-		this.db
-			.query(
-				`UPDATE ${this.table}
-				 SET status = 'DELETED', deleted_at = ?, version = ?, updated_at = ?
-				 WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL`,
-			)
-			.run(now, nextVersion, now, id, tenantId);
-		return {
-			...raw,
-			status: 'DELETED',
-			deletedAt: now,
-			version: nextVersion,
-			updatedAt: now,
-		};
+		return commitDeletion(this.db, this.table, raw, expectedVersion, 'DELETED');
 	}
 }

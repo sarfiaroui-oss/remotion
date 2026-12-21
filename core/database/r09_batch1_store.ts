@@ -1,4 +1,5 @@
 import {Database} from 'bun:sqlite';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {
 	createCipheriv,
 	createDecipheriv,
@@ -824,6 +825,88 @@ export class R09Batch1Database {
 	}
 }
 
+// Some feature adapters predate the tenant argument on raw reads. Keep their
+// one-argument call shape while requiring a trusted request or worker scope.
+const tenants = new AsyncLocalStorage<string>();
+export function withFeatureTenant<T>(tenantId: string, operation: () => T): T {
+	return tenants.run(requireFeatureTenant(tenantId), operation);
+}
+
+export function requireFeatureTenant(tenantId: string | null): string {
+	const scope = tenants.getStore();
+	const id = tenantId ?? scope;
+	if (
+		typeof id !== 'string' ||
+		!id.trim() ||
+		(scope !== undefined && scope !== id)
+	)
+		throw new DomainHttpError(
+			403,
+			'TENANT_MISMATCH',
+			'A matching tenant context is required',
+		);
+	return id;
+}
+
+// A delete races with both edits and other deletes. Never report a tombstone
+// unless this connection actually committed it at the observed version.
+export function commitDeletion<T>(
+	db: Database,
+	table: string,
+	current: EntityRecord<T>,
+	expectedVersion: number | null,
+	status: 'DELETED' | 'SOFT_DELETED',
+): EntityRecord<T> {
+	if (
+		!/^(?:remotion_[a-z0-9_]+_f[0-9]{2}|r09_f[0-9]{2}_[a-z0-9_]+)$/.test(table)
+	)
+		throw new Error('Unknown feature table');
+	if (expectedVersion !== null && expectedVersion !== current.version)
+		throw new DomainHttpError(
+			409,
+			'VERSION_CONFLICT',
+			'Reload the latest version before deleting',
+		);
+	const now = new Date().toISOString();
+	const version = current.version + 1;
+	const auditChecksum = canonicalSha256({
+		id: current.id,
+		tenantId: current.tenantId,
+		idempotencyKey: current.idempotencyKey,
+		status,
+		version,
+		deletedAt: now,
+		previous: current.auditChecksum,
+	});
+	const result = db
+		.query(`UPDATE ${table} SET status=?, deleted_at=?, version=?, updated_at=?, audit_checksum=?
+ WHERE id=? AND tenant_id=? AND version=? AND deleted_at IS NULL`)
+		.run(
+			status,
+			now,
+			version,
+			now,
+			auditChecksum,
+			current.id,
+			current.tenantId,
+			current.version,
+		);
+	if (result.changes !== 1)
+		throw new DomainHttpError(
+			409,
+			'VERSION_CONFLICT',
+			'Concurrent modification during deletion',
+		);
+	return {
+		...current,
+		status,
+		version,
+		deletedAt: now,
+		updatedAt: now,
+		auditChecksum,
+	};
+}
+
 export class R09EntityRepository<TPayload> {
 	private readonly db: Database;
 	private readonly table: Batch1TableName;
@@ -906,14 +989,17 @@ export class R09EntityRepository<TPayload> {
 		return row ? this.mapRow(row) : null;
 	}
 
-	getRawById(id: string): EntityRecord<TPayload> | null {
+	getRawById(
+		id: string,
+		tenantId: string | null = null,
+	): EntityRecord<TPayload> | null {
 		const row = this.db
 			.query(
 				`SELECT id, tenant_id, idempotency_key, status, payload_json, audit_checksum, version, deleted_at, created_at, updated_at
 				 FROM ${this.table}
-				 WHERE id = ?`,
+				 WHERE id = ? AND tenant_id = ?`,
 			)
-			.get(id) as {
+			.get(id, requireFeatureTenant(tenantId)) as {
 			id: string;
 			tenant_id: string;
 			idempotency_key: string;
@@ -1007,19 +1093,12 @@ export class R09EntityRepository<TPayload> {
 		status: string;
 		payload: TPayload;
 	}): EntityRecord<TPayload> {
-		const raw = this.getRawById(input.id);
+		const raw = this.getRawById(input.id, input.tenantId);
 		if (!raw) {
 			throw new DomainHttpError(
 				404,
 				'NOT_FOUND',
 				`Entity ${input.id} not found`,
-			);
-		}
-		if (raw.tenantId !== input.tenantId) {
-			throw new DomainHttpError(
-				403,
-				'TENANT_MISMATCH',
-				'Cross-tenant mutation is forbidden',
 			);
 		}
 		if (raw.deletedAt !== null) {
@@ -1077,17 +1156,14 @@ export class R09EntityRepository<TPayload> {
 		};
 	}
 
-	softDelete(tenantId: string, id: string): EntityRecord<TPayload> {
-		const raw = this.getRawById(id);
+	softDelete(
+		tenantId: string,
+		id: string,
+		expectedVersion: number | null = null,
+	): EntityRecord<TPayload> {
+		const raw = this.getRawById(id, tenantId);
 		if (!raw) {
 			throw new DomainHttpError(404, 'NOT_FOUND', `Entity ${id} not found`);
-		}
-		if (raw.tenantId !== tenantId) {
-			throw new DomainHttpError(
-				403,
-				'TENANT_MISMATCH',
-				'Cross-tenant deletion is forbidden',
-			);
 		}
 		if (raw.deletedAt !== null) {
 			throw new DomainHttpError(
@@ -1096,21 +1172,6 @@ export class R09EntityRepository<TPayload> {
 				`Entity ${id} has already been soft-deleted`,
 			);
 		}
-		const now = new Date().toISOString();
-		const nextVersion = raw.version + 1;
-		this.db
-			.query(
-				`UPDATE ${this.table}
-				 SET status = 'DELETED', deleted_at = ?, version = ?, updated_at = ?
-				 WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL`,
-			)
-			.run(now, nextVersion, now, id, tenantId);
-		return {
-			...raw,
-			status: 'DELETED',
-			deletedAt: now,
-			version: nextVersion,
-			updatedAt: now,
-		};
+		return commitDeletion(this.db, this.table, raw, expectedVersion, 'DELETED');
 	}
 }

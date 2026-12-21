@@ -39,3 +39,9 @@ Open `/studio/r09` and supply the key. Serve the UI and API through the same TLS
 Before deployment drain writes, stop the service and create a consistent encrypted SQLite backup using the online backup API or the SQLite shell backup command. Test restoration to another volume. Never copy a live database without its write-ahead log. Keep the previous application and its secret version alongside the backup.
 
 On startup the database applies the versioned SQL migrations, including `20261221000000_foundation.sql`. For a bundled deployment place the full migrations directory beside server.js. Run `bun core/platform/server.ts --check` on a clean temporary database. On a restored copy check SQLite integrity, foreign keys, replay, tenant isolation and audit verification before switching traffic. If the rollout fails, stop writes, preserve the failing volume, restore the pre-deployment snapshot and run the previous application with its matching credentials. Reconcile writes since the backup before reopening access.
+
+## Worker and adapter boundaries
+
+Set `REMOTION_RENDERER_LOOPBACK_ONLY=1` on a local rendering worker to bind its static server exclusively to 127.0.0.1 without enumerating host network interfaces. Use this when the browser runs in the same network namespace as the worker. The default interface selection is unchanged.
+
+Run background work under `withFeatureTenant(tenantId, operation)` using the trusted principal or the tenant on a verified job. The HTTP handler installs this scope after authentication. The first fourteen database batches retain their older raw lookup call shape, but reject calls with no tenant. Explicit reads must match the active scope. Pass the last observed version to softDelete. A stale version or a zero-row write returns a conflict and requires a fresh read. Never treat a deleted row as a new idempotent creation.
