@@ -1,15 +1,20 @@
+import type {Domain} from './domain';
 export type RegisteredFeature = {
 	featureId: string;
 	batch: number;
 	name: string;
 	primaryRoute: string;
 	aliasRoute: string;
+	domain?: () => Domain;
 };
 
 export const R09_FEATURE_REGISTRY: readonly RegisteredFeature[] = [
 	// Batch 1
 	{
 		featureId: 'R09-F01',
+		domain: () =>
+			require('../../core/distributed/distributed_lambda_cloudrun_render_farm_service')
+				.default,
 		batch: 1,
 		name: 'Distributed Lambda/CloudRun Render Farm',
 		primaryRoute: '/api/v2/remotion/distributed-lambda-cloudrun-render-farm',
@@ -672,6 +677,22 @@ export function buildUnifiedOpenApiSpec(): Record<string, unknown> {
 	};
 	for (const f of R09_FEATURE_REGISTRY)
 		for (const route of [f.primaryRoute, f.aliasRoute]) {
+			if (f.domain) {
+				paths[route] = {
+					get: operation('List ' + f.name),
+					post: operation('Create ' + f.name, true, true, false, true),
+				};
+				paths[route + '/{id}'] = {
+					parameters,
+					get: operation('Inspect ' + f.name),
+					patch: mutate('Transition ' + f.name, true),
+					delete: mutate('Archive ' + f.name),
+				};
+				paths[route + '/{id}/stream'] = {
+					parameters,
+					get: operation('Follow ' + f.name, false, false, true),
+				};
+			}
 			const path = route + '/drafts',
 				item = path + '/{id}';
 			paths[path] = {

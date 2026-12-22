@@ -18,6 +18,7 @@ import {
 import {R09UnifiedDatabase} from '../database/r09_unified_store';
 import {renderUnifiedStudioHtml} from '../ui/studio/renderUnifiedStudioHtml';
 import {compileFeatureArtifact} from './artifact_compiler';
+import {matchDomain, routeDomain, startWorkers} from './domain-router';
 import {
 	R09_FEATURE_REGISTRY,
 	buildUnifiedOpenApiSpec,
@@ -159,6 +160,7 @@ export function createFoundationHandler(
 	store: R09UnifiedDatabase,
 	secret: string,
 	publicOrigin: string,
+	env: Readonly<Record<string, string | undefined>> = process.env,
 ) {
 	const signingSecret = getValidatedSigningSecret({
 		REMOTION_AUTH_SIGNING_SECRET: secret,
@@ -208,7 +210,10 @@ export function createFoundationHandler(
 			const parts = path.match(
 				/^(\/api\/v2\/remotion\/[a-z0-9-]+)\/drafts(?:\/([^/]+)(?:\/(execute|verify|events|artifacts|runs))?)?$/,
 			);
-			const featureId = parts ? endpoints.get(parts[1]) : undefined;
+			const domain = matchDomain(path);
+			const featureId = parts
+				? endpoints.get(parts[1])
+				: domain?.feature.featureId;
 			const id = parts?.[2],
 				sub = parts?.[3];
 			const allowed = !featureId
@@ -220,7 +225,7 @@ export function createFoundationHandler(
 						: ['execute', 'verify'].includes(sub)
 							? ['POST']
 							: ['GET'];
-			if (!allowed.includes(method))
+			if (!domain && !allowed.includes(method))
 				return json(
 					405,
 					{code: 'METHOD_NOT_ALLOWED'},
@@ -231,9 +236,11 @@ export function createFoundationHandler(
 				? ['admin']
 				: !write
 					? readRoles
-					: sub === 'execute'
-						? ['render:operator']
-						: ['render:writer'];
+					: domain
+						? ['render:writer', 'render:operator']
+						: sub === 'execute'
+							? ['render:operator']
+							: ['render:writer'];
 			const result = authenticateAndAuthorizeRequest(req, auth, {
 				requiredRoles,
 				expectedTenantId: null,
@@ -261,6 +268,18 @@ export function createFoundationHandler(
 						{code: 'RATE_LIMITED'},
 						{'Retry-After': String(Math.ceil(limit.retryAfterMs / 1000))},
 					);
+				if (domain)
+					return routeDomain({
+						...domain,
+						req,
+						store,
+						principal: result.principal,
+						secret: signingSecret,
+						env,
+						bodyReader: readBody,
+						events: () =>
+							stream(store, req, tenantId, featureId, domain.id ?? undefined),
+					});
 				if (path === '/api/v2/session/bootstrap')
 					return json(200, {tenantId, actorId, roles});
 				if (path === prefix + '/health') {
@@ -524,7 +543,9 @@ if (import.meta.main && Bun.argv.slice(2).includes('--check')) {
 		maxRequestBodySize: maxBytes,
 		fetch: createFoundationHandler(db, secret, origin),
 	});
+	const stopWorkers = startWorkers(db, secret, process.env);
 	const stop = async () => {
+		await stopWorkers();
 		await server.stop(true);
 		db.close();
 	};
