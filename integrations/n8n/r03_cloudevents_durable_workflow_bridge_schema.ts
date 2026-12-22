@@ -1,79 +1,70 @@
 import {z} from 'zod';
-
-export const R09F13_EVENT_TYPE =
-	'com.atelier.r09.r03_cloudevents_durable_workflow_bridge.v1' as const;
-
+const label = z.string().regex(/^[a-zA-Z0-9_.:-]{1,100}$/);
 export const WorkflowBridgeStatusSchema = z.enum([
 	'ENQUEUED',
 	'DISPATCHED',
-	'DEGRADED',
+	'DEAD_LETTER',
+	'CANCELLED',
 ]);
-
-export type WorkflowBridgeStatus = z.infer<typeof WorkflowBridgeStatusSchema>;
-
-export const WorkflowEventDataValueSchema = z.union([
-	z.string(),
-	z.number(),
-	z.boolean(),
-	z.null(),
-]);
-
-export const WorkflowEventItemSchema = z.object({
-	eventKey: z.string().min(1).max(80),
-	type: z.string().min(1).max(120),
-	source: z.string().min(1).max(160),
-	subject: z.string().min(1).max(120),
-	data: z.record(z.string(), WorkflowEventDataValueSchema),
+export const item = z.strictObject({
+	eventKey: label,
+	type: label,
+	source: z.string().regex(/^\/[a-zA-Z0-9/_-]{1,150}$/),
+	subject: z.string().trim().min(1).max(120),
+	data: z.record(
+		label,
+		z.union([z.string().max(2048), z.number(), z.boolean(), z.null()]),
+	),
+	sku: z
+		.strictObject({
+			id: label,
+			version: z.int().positive(),
+			priceCents: z.int().nonnegative(),
+		})
+		.optional(),
+	replyDomain: z
+		.string()
+		.regex(/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/)
+		.max(180)
+		.optional(),
 });
-
-export type WorkflowEventItem = z.infer<typeof WorkflowEventItemSchema>;
-
-export const CreateWorkflowBridgeInputSchema = z.object({
-	bridgeName: z.string().min(1).max(120),
-	targetWebhookUrl: z.string().min(8).max(500),
-	events: z.array(WorkflowEventItemSchema).min(1).max(100),
-	simulateBridgeOutage: z.boolean().optional(),
+export const CreateWorkflowBridgeInputSchema = z
+	.strictObject({
+		bridgeName: label,
+		targetWebhookUrl: z.url().max(500),
+		events: z.array(item).min(1).max(100),
+	})
+	.refine(
+		(i) => new Set(i.events.map((e) => e.eventKey)).size === i.events.length,
+	);
+export const bridge = z.strictObject({
+	input: CreateWorkflowBridgeInputSchema,
+	time: z.iso.datetime(),
+	actor: z.string(),
+	receipts: z
+		.array(
+			z.strictObject({
+				id: z.hash('sha256'),
+				digest: z.hash('sha256'),
+				status: z.int().min(200).max(299),
+				at: z.iso.datetime(),
+				kid: label,
+			}),
+		)
+		.max(100),
+	error: z.string().nullable(),
 });
-
-export type CreateWorkflowBridgeInput = z.infer<
-	typeof CreateWorkflowBridgeInputSchema
->;
-
-export const UpdateWorkflowBridgeInputSchema = z.object({
-	expectedVersion: z.number().int().min(1),
-	status: WorkflowBridgeStatusSchema.optional(),
-});
-
-export type UpdateWorkflowBridgeInput = z.infer<
-	typeof UpdateWorkflowBridgeInputSchema
->;
-
-export type BridgedCloudEvent = {
-	specversion: '1.0';
-	id: string;
-	eventKey: string;
-	type: string;
-	source: string;
-	subject: string;
-	time: string;
-	datacontenttype: 'application/json';
-	tenantid: string;
-	actorid: string;
-	data: Record<string, string | number | boolean | null>;
-	outboxId: string;
-	signatureHex: string;
-	payloadChecksum: string;
-};
-
-export type WorkflowBridgePayload = {
-	bridgeName: string;
-	targetWebhookUrl: string;
-	bridgedEvents: BridgedCloudEvent[];
-	eventCount: number;
-	outboxIds: string[];
-	degraded: boolean;
-	fallbackMode: 'durable_outbox_deferred' | null;
-	circuitState: 'CLOSED' | 'OPEN' | 'HALF_OPEN';
-	lastUpdatedBy: string;
-	digestSha256: string;
+export type Bridge = z.infer<typeof bridge>;
+export const sample = {
+	bridgeName: 'render',
+	targetWebhookUrl: 'https://example.com/hooks/ready',
+	events: [
+		{
+			eventKey: 'render-01',
+			source: '/renders',
+			type: 'com.atelier.render.complete',
+			subject: 'Launch',
+			data: {frames: 30},
+		},
+	],
 };

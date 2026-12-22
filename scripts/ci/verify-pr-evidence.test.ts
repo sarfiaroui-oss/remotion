@@ -1,5 +1,6 @@
 import {describe, expect, test} from 'bun:test';
 import {
+	lineCoverage,
 	validateDiff,
 	validatePrBody,
 	validateTestReport,
@@ -111,4 +112,43 @@ describe('verify-pr-evidence.mjs', () => {
 			validateTestReport({total: 10, passed: 9, failed: 0, skipped: 1}).length,
 		).toBeGreaterThan(0);
 	});
+});
+
+test('rejects missing, coerced, negative and inconsistent evidence', () => {
+	const ok = {passed: 2, failed: 0, skipped: 0, total: 2};
+	for (const bad of [
+		{passed: 2, total: 2},
+		{...ok, failed: -1},
+		{...ok, total: '2'},
+		{...ok, passed: 1.5, total: 1.5},
+		{...ok, exitCode: 1},
+	]) {
+		expect(validateTestReport(bad).length).toBeGreaterThan(0);
+	}
+	expect(
+		validatePrBody(VALID_PR_BODY.replaceAll('[x]', '')).length,
+	).toBeGreaterThan(0);
+	expect(
+		validatePrBody(VALID_PR_BODY.replace('## Summary', '### Summary')).length,
+	).toBeGreaterThan(0);
+});
+
+test('weights the coverage threshold by executable lines and rejects missing or contradictory evidence', () => {
+	const row = (file: string, lines: number, hit: number) =>
+		'SF:' + file + '\nLF:' + lines + '\nLH:' + hit + '\nend_of_record\n';
+	expect(lineCoverage(row('large', 95, 80) + row('small', 5, 5))).toBe(85);
+	expect(lineCoverage(row('large', 99, 83) + row('small', 1, 1))).toBeLessThan(
+		85,
+	);
+	for (const invalid of [
+		'',
+		row('a', 1, 1) + row('a', 1, 1),
+		row('b', 3, 4),
+		row('c', -1, 0),
+		row('d', 0, 0),
+		'SF:e\nLF:12\nLH:10',
+		'SF:e\nLH:10\nend_of_record',
+	]) {
+		expect(() => lineCoverage(invalid)).toThrow();
+	}
 });

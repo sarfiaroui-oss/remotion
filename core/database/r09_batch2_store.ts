@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {
 	canonicalSha256,
+	commitDeletion,
+	requireFeatureTenant,
 	DomainHttpError,
 	type EntityRecord,
 	R09Batch1Database,
@@ -38,9 +40,23 @@ export class R09Batch2Database extends R09Batch1Database {
 		);
 		const sql = readFileSync(migrationPath, 'utf8');
 		this.db.exec(sql);
+		this.db
+			.transaction(() => {
+				const columns = this.db
+					.query<{name: string}, []>(
+						'PRAGMA table_info(remotion_transactional_outbox)',
+					)
+					.all();
+				if (!columns.some((c) => c.name === 'feature_id'))
+					this.db.exec(
+						'ALTER TABLE remotion_transactional_outbox ADD COLUMN feature_id TEXT',
+					);
+			})
+			.immediate();
 	}
 
 	enqueueOutbox(input: {
+		featureId?: string;
 		tenantId: string;
 		entityId: string;
 		eventType: string;
@@ -52,12 +68,13 @@ export class R09Batch2Database extends R09Batch1Database {
 		this.db
 			.query(
 				`INSERT INTO remotion_transactional_outbox
-				 (outbox_id, tenant_id, entity_id, event_type, payload_json, status, attempts, created_at, dispatched_at)
-				 VALUES (?, ?, ?, ?, ?, 'PENDING', 0, ?, NULL)`,
+				 (outbox_id, tenant_id, feature_id, entity_id, event_type, payload_json, status, attempts, created_at, dispatched_at)
+				 VALUES (?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, NULL)`,
 			)
 			.run(
 				outboxId,
 				input.tenantId,
+				input.featureId ?? null,
 				input.entityId,
 				input.eventType,
 				payloadJson,
@@ -77,50 +94,54 @@ export class R09Batch2Database extends R09Batch1Database {
 	}
 
 	replayPendingOutbox(tenantId: string, limit = 50): OutboxEntry[] {
-		const rows = this.db
-			.query(
-				`SELECT outbox_id, tenant_id, entity_id, event_type, payload_json, status, attempts, created_at, dispatched_at
+		return this.db
+			.transaction(() => {
+				const rows = this.db
+					.query(
+						`SELECT outbox_id, tenant_id, entity_id, event_type, payload_json, status, attempts, created_at, dispatched_at
 				 FROM remotion_transactional_outbox
 				 WHERE tenant_id = ? AND status = 'PENDING'
 				 ORDER BY created_at ASC
 				 LIMIT ?`,
-			)
-			.all(tenantId, Math.max(1, Math.min(200, limit))) as Array<{
-			outbox_id: string;
-			tenant_id: string;
-			entity_id: string;
-			event_type: string;
-			payload_json: string;
-			status: string;
-			attempts: number;
-			created_at: string;
-			dispatched_at: string | null;
-		}>;
+					)
+					.all(tenantId, Math.max(1, Math.min(200, limit))) as Array<{
+					outbox_id: string;
+					tenant_id: string;
+					entity_id: string;
+					event_type: string;
+					payload_json: string;
+					status: string;
+					attempts: number;
+					created_at: string;
+					dispatched_at: string | null;
+				}>;
 
-		const now = new Date().toISOString();
-		const dispatched: OutboxEntry[] = [];
-		for (const r of rows) {
-			const nextAttempts = r.attempts + 1;
-			this.db
-				.query(
-					`UPDATE remotion_transactional_outbox
+				const now = new Date().toISOString();
+				const dispatched: OutboxEntry[] = [];
+				for (const r of rows) {
+					const nextAttempts = r.attempts + 1;
+					this.db
+						.query(
+							`UPDATE remotion_transactional_outbox
 					 SET status = 'DISPATCHED', attempts = ?, dispatched_at = ?
 					 WHERE outbox_id = ? AND tenant_id = ?`,
-				)
-				.run(nextAttempts, now, r.outbox_id, tenantId);
-			dispatched.push({
-				outboxId: r.outbox_id,
-				tenantId: r.tenant_id,
-				entityId: r.entity_id,
-				eventType: r.event_type,
-				payload: JSON.parse(r.payload_json),
-				status: 'DISPATCHED',
-				attempts: nextAttempts,
-				createdAt: r.created_at,
-				dispatchedAt: now,
-			});
-		}
-		return dispatched;
+						)
+						.run(nextAttempts, now, r.outbox_id, tenantId);
+					dispatched.push({
+						outboxId: r.outbox_id,
+						tenantId: r.tenant_id,
+						entityId: r.entity_id,
+						eventType: r.event_type,
+						payload: JSON.parse(r.payload_json),
+						status: 'DISPATCHED',
+						attempts: nextAttempts,
+						createdAt: r.created_at,
+						dispatchedAt: now,
+					});
+				}
+				return dispatched;
+			})
+			.immediate();
 	}
 }
 
@@ -206,14 +227,17 @@ export class R09Batch2EntityRepository<TPayload> {
 		return row ? this.mapRow(row) : null;
 	}
 
-	getRawById(id: string): EntityRecord<TPayload> | null {
+	getRawById(
+		id: string,
+		tenantId: string | null = null,
+	): EntityRecord<TPayload> | null {
 		const row = this.db
 			.query(
 				`SELECT id, tenant_id, idempotency_key, status, payload_json, audit_checksum, version, deleted_at, created_at, updated_at
 				 FROM ${this.table}
-				 WHERE id = ?`,
+				 WHERE id = ? AND tenant_id = ?`,
 			)
-			.get(id) as {
+			.get(id, requireFeatureTenant(tenantId)) as {
 			id: string;
 			tenant_id: string;
 			idempotency_key: string;
@@ -307,19 +331,12 @@ export class R09Batch2EntityRepository<TPayload> {
 		status: string;
 		payload: TPayload;
 	}): EntityRecord<TPayload> {
-		const raw = this.getRawById(input.id);
+		const raw = this.getRawById(input.id, input.tenantId);
 		if (!raw) {
 			throw new DomainHttpError(
 				404,
 				'NOT_FOUND',
 				`Entity ${input.id} not found`,
-			);
-		}
-		if (raw.tenantId !== input.tenantId) {
-			throw new DomainHttpError(
-				403,
-				'TENANT_MISMATCH',
-				'Cross-tenant mutation is forbidden',
 			);
 		}
 		if (raw.deletedAt !== null) {
@@ -377,17 +394,14 @@ export class R09Batch2EntityRepository<TPayload> {
 		};
 	}
 
-	softDelete(tenantId: string, id: string): EntityRecord<TPayload> {
-		const raw = this.getRawById(id);
+	softDelete(
+		tenantId: string,
+		id: string,
+		expectedVersion: number | null = null,
+	): EntityRecord<TPayload> {
+		const raw = this.getRawById(id, tenantId);
 		if (!raw) {
 			throw new DomainHttpError(404, 'NOT_FOUND', `Entity ${id} not found`);
-		}
-		if (raw.tenantId !== tenantId) {
-			throw new DomainHttpError(
-				403,
-				'TENANT_MISMATCH',
-				'Cross-tenant deletion is forbidden',
-			);
 		}
 		if (raw.deletedAt !== null) {
 			throw new DomainHttpError(
@@ -396,21 +410,6 @@ export class R09Batch2EntityRepository<TPayload> {
 				`Entity ${id} has already been soft-deleted`,
 			);
 		}
-		const now = new Date().toISOString();
-		const nextVersion = raw.version + 1;
-		this.db
-			.query(
-				`UPDATE ${this.table}
-				 SET status = 'DELETED', deleted_at = ?, version = ?, updated_at = ?
-				 WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL`,
-			)
-			.run(now, nextVersion, now, id, tenantId);
-		return {
-			...raw,
-			status: 'DELETED',
-			deletedAt: now,
-			version: nextVersion,
-			updatedAt: now,
-		};
+		return commitDeletion(this.db, this.table, raw, expectedVersion, 'DELETED');
 	}
 }
