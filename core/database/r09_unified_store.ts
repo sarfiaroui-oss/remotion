@@ -66,6 +66,11 @@ export class R09UnifiedDatabase extends R09Batch16Database {
 			'utf8',
 		);
 		this.db.transaction(() => this.db.exec(migration)).immediate();
+		const domain = readFileSync(
+			resolve(import.meta.dir, 'migrations/20261222000000_domain.sql'),
+			'utf8',
+		);
+		this.db.transaction(() => this.db.exec(domain)).immediate();
 	}
 
 	recordExecutionRun(
