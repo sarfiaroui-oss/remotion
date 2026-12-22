@@ -2,35 +2,32 @@
 
 This document defines the mandatory local and CI verification baseline for `sarfiaroui-oss/remotion`. Every pull request—whether authored by a human contributor or an AI agent—must pass all four production layers and provide reproducible command evidence before merge.
 
-## 1. Exact Local & CI Baseline Commands
+## 1. Local and CI commands
 
-Run these commands from the repository root before opening or updating any pull request:
+Use Bun 1.4.3 and Node from the repository checkout. Supply the reviewed PR body at `/tmp/pr-body.md` and fetch the actual target branch first. For stacked changes set BASE to the corresponding remote branch.
 
 ```bash
-# 1. Install frozen dependencies without executing lifecycle scripts
 bun install --frozen-lockfile --ignore-scripts
-
-# 2. Run unit, integration, concurrency, and negative-case tests
-bun test
-
-# 3. Generate structured JSON test report and verify zero failures/skips
-node scripts/ci/run-tests-json.mjs --out /tmp/remotion-test-report.json scripts/ci/verify-pr-evidence.test.ts core/auth/remotion_auth_guard.test.ts
-
-# 4. Strict TypeScript type-checking
-bunx tsc --noEmit --strict
-
-# 5. Formatting verification (oxfmt)
-bunx oxfmt core scripts/ci --check
-
-# 6. PR evidence, test report, and diff policy gate
-git diff origin/main...HEAD > /tmp/pr.diff
-node scripts/ci/verify-pr-evidence.mjs \
-  --pr-body /tmp/pr-body.md \
-  --test-report /tmp/remotion-test-report.json \
-  --diff /tmp/pr.diff
+git diff "${BASE:-origin/main}...HEAD" > /tmp/pr.diff
+node scripts/ci/verify-pr-evidence.mjs --pr-body /tmp/pr-body.md --diff /tmp/pr.diff
+node scripts/ci/check-foundation.mjs
+bun core/platform/studio.e2e.ts
 ```
 
-When validating a feature-scoped test suite, append the feature test files to `run-tests-json.mjs` and `bun test`, and verify that `total > 0`, `failed === 0`, `skipped === 0`, and `passed === total`.
+Point CHROME_BIN at the system Chrome executable or install the matching browser with `bunx playwright install chromium`. The Foundation command reads the Git index. Stage new files first. It checks formatting, both shared TypeScript projects, every isolated project, discovered suites and their structured results. It also requires at least 85% aggregate executable line coverage from the LCOV report. A missing required suite, a skipped case or an inconsistent test count fails the gate. The same command bundles the Bun server and checks the packaged migrations. The browser test uses a disposable local database and ephemeral credentials. See [service operations](foundation.md).
+
+Run the monorepo checks separately. Install the platform dependencies from the Install and Test workflow, including Go, PHP and the sample media. Generate the workspace types before checking a clean tree.
+
+```bash
+bun run build
+(cd packages/template-element-library && bunx react-router typegen)
+(cd packages/canvas-capture-extension && bunx --bun wxt prepare)
+bun run typecheck
+bun run test
+bun run stylecheck
+```
+
+Report external-service coverage separately from local results. Keep credentials out of pull request logs.
 
 ## 2. Four-Layer 100% Production Completion Checklist
 

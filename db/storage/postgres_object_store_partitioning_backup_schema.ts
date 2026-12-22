@@ -1,70 +1,70 @@
 import {z} from 'zod';
-
-export const R09F17_EVENT_TYPE =
-	'com.atelier.r09.postgres_object_store_partitioning_backup.v1' as const;
-
+import {canonicalSha256} from '../../core/database/r09_batch1_store';
+import {fail} from '../../core/platform/domain';
 export const PartitionCatalogStatusSchema = z.enum([
+	'BACKING_UP',
 	'ACTIVE',
-	'ARCHIVED',
 	'RESTORING',
+	'RESTORED',
+	'FAILED',
+	'PURGING',
+	'PURGED',
 ]);
-
-export type PartitionCatalogStatus = z.infer<
-	typeof PartitionCatalogStatusSchema
->;
-
-export const CreatePartitionCatalogInputSchema = z.object({
-	tableName: z.string().trim().min(1).max(80),
-	shardCount: z.number().int().min(4).max(256).default(32),
-	timeRangeBucket: z
-		.string()
-		.regex(/^\d{4}-\d{2}$/, 'timeRangeBucket must match YYYY-MM'),
-	retentionDays: z.number().int().min(7).max(3650).default(90),
-	backupChecksumSha256: z
-		.string()
-		.regex(
-			/^[a-f0-9]{64}$/i,
-			'backupChecksumSha256 must be a 64-character hex SHA-256 digest',
-		),
-	objectStoreBucket: z.string().trim().min(3).max(120),
-	pitrEnabled: z.boolean().default(true),
-	simulateObjectStoreOutage: z.boolean().optional(),
+export const input = z.strictObject({
+	tableName: z.string().regex(/^[a-z][a-z0-9_]{0,30}$/),
+	timeRangeBucket: z.string().regex(/^20[0-9]{2}-(0[1-9]|1[0-2])$/),
+	shardCount: z.int().min(4).max(256).default(32),
+	retentionDays: z.int().min(7).max(3650).default(90),
+	region: z.enum(['eu-central-1', 'eu-west-1', 'us-east-1', 'us-west-2']),
+	objectStoreBucket: z.string().regex(/^[a-z][a-z0-9-]{2,62}$/),
+	cacheTtlSeconds: z.int().min(0).max(3600).default(60),
+	frameHashes: z.array(z.hash('sha256')).min(1).max(200),
 });
-
-export type CreatePartitionCatalogInput = z.infer<
-	typeof CreatePartitionCatalogInputSchema
->;
-
-export const UpdatePartitionCatalogInputSchema = z.object({
-	expectedVersion: z.number().int().min(1),
-	status: PartitionCatalogStatusSchema.optional(),
-	retentionDays: z.number().int().min(7).max(3650).optional(),
+export const policies = z.record(
+	z.string(),
+	z.strictObject({
+		region: input.shape.region,
+		bucket: input.shape.objectStoreBucket,
+		residency: z.enum(['EU_ONLY', 'US_ONLY', 'GLOBAL']),
+		kid: z.string().regex(/^[a-z0-9-]{1,40}$/),
+		keys: z.record(z.string(), z.string().min(32)),
+		driver: z.enum(['s3', 'disk']),
+		minimumDays: z.int().min(7).max(3650),
+		kmsKey: z.string().min(1).nullable(),
+	}),
+);
+export const state = z.strictObject({
+	config: input,
+	shard: z.int().nonnegative(),
+	created: z.iso.datetime(),
+	retainUntil: z.iso.datetime(),
+	kid: z.string(),
+	object: z.string(),
+	manifest: z.hash('sha256'),
+	bytes: z.int().nonnegative(),
+	restored: z.hash('sha256').nullable(),
+	failure: z.string().nullable(),
+	operation: z.enum(['backup', 'restore', 'purge']),
 });
-
-export type UpdatePartitionCatalogInput = z.infer<
-	typeof UpdatePartitionCatalogInputSchema
->;
-
-export type PartitionCatalogFallbackMode = 'local_wal_archive_queue' | null;
-
-export type PartitionCatalogPayload = {
-	tableName: string;
-	shardCount: number;
-	shardIndex: number;
-	tenantHashHex: string;
-	timeRangeBucket: string;
-	partitionName: string;
-	retentionDays: number;
-	backupChecksumSha256: string;
-	backupManifestSha256: string;
-	objectStoreBucket: string;
-	pitrEnabled: boolean;
-	degraded: boolean;
-	fallbackMode: PartitionCatalogFallbackMode;
-};
-
-export type StorageRequestContext = {
-	tenantId: string;
-	actorId: string;
-	correlationId?: string;
+export type Snapshot = z.infer<typeof state>;
+export function shard(tenant: string, count: number) {
+	return parseInt(canonicalSha256(tenant).slice(0, 8), 16) % count;
+}
+export function range(start: number, length: number, size: number) {
+	if (
+		![start, length, size].every(Number.isSafeInteger) ||
+		start < 0 ||
+		length <= 0 ||
+		length > 65536 ||
+		start + length > size
+	)
+		fail(416, 'OUT_OF_RANGE');
+	return {start, end: start + length};
+}
+export const sample = {
+	tableName: 'frames',
+	timeRangeBucket: '2026-12',
+	region: 'eu-central-1',
+	objectStoreBucket: 'r09-frames',
+	frameHashes: [canonicalSha256('first frame')],
 };
