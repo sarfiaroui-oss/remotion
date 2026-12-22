@@ -89,3 +89,16 @@ try {
 	db.close();
 	rmSync(dir, {recursive: true, force: true});
 }
+
+for (const feature of (await import('./feature_registry'))
+	.R09_FEATURE_REGISTRY) {
+	if (!feature.domain) continue;
+	const proof = feature.domain().ui.browser;
+	if (!proof || !/^([a-z0-9-]+\/){2}domain\.e2e\.ts$/.test(proof))
+		throw Error('Missing domain browser proof ' + feature.featureId);
+	const child = Bun.spawn([process.execPath, proof], {
+		stdout: 'inherit',
+		stderr: 'inherit',
+	});
+	assert.equal(await child.exited, 0, proof);
+}

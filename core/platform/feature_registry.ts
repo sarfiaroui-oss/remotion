@@ -1,9 +1,11 @@
+import type {Domain} from './domain';
 export type RegisteredFeature = {
 	featureId: string;
 	batch: number;
 	name: string;
 	primaryRoute: string;
 	aliasRoute: string;
+	domain?: () => Domain;
 };
 
 export const R09_FEATURE_REGISTRY: readonly RegisteredFeature[] = [
@@ -96,6 +98,9 @@ export const R09_FEATURE_REGISTRY: readonly RegisteredFeature[] = [
 	},
 	{
 		featureId: 'R09-F13',
+		domain: () =>
+			require('../../integrations/n8n/r03_cloudevents_durable_workflow_bridge_service')
+				.default,
 		batch: 3,
 		name: 'R03 CloudEvents & Durable Workflow Bridge',
 		primaryRoute: '/api/v2/remotion/r03-cloudevents-durable-workflow-bridge',
@@ -672,6 +677,22 @@ export function buildUnifiedOpenApiSpec(): Record<string, unknown> {
 	};
 	for (const f of R09_FEATURE_REGISTRY)
 		for (const route of [f.primaryRoute, f.aliasRoute]) {
+			if (f.domain) {
+				paths[route] = {
+					get: operation('List ' + f.name),
+					post: operation('Create ' + f.name, true, true, false, true),
+				};
+				paths[route + '/{id}'] = {
+					parameters,
+					get: operation('Inspect ' + f.name),
+					patch: mutate('Transition ' + f.name, true),
+					delete: mutate('Archive ' + f.name),
+				};
+				paths[route + '/{id}/stream'] = {
+					parameters,
+					get: operation('Follow ' + f.name, false, false, true),
+				};
+			}
 			const path = route + '/drafts',
 				item = path + '/{id}';
 			paths[path] = {
