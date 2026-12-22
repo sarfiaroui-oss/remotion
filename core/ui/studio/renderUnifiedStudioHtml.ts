@@ -1,4 +1,5 @@
 import {R09_FEATURE_REGISTRY} from '../../platform/feature_registry';
+import {domainPanel} from './domain-panel';
 
 const R09_FEATURE_CATALOG = R09_FEATURE_REGISTRY.map((f) => ({
 	id: f.featureId,
@@ -123,6 +124,7 @@ export function renderUnifiedStudioHtml(nonce = ''): string {
 		'\t\t\t</div>',
 		'\t\t\t<p class="muted" id="endpointHint"></p>',
 		'\t\t</section>',
+		domainPanel(nonce),
 		'\t\t<div class="grid-2">',
 		'\t\t\t<section class="card">',
 		'\t\t\t\t<h2>1. Composition drafts</h2>',
