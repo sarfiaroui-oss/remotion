@@ -1,55 +1,69 @@
 import {z} from 'zod';
-
-export const R09F12_EVENT_TYPE =
-	'com.atelier.r09.typed_mcp_server_tool_schema_contract.v1' as const;
-
-export const McpToolArgSchema = z.record(
-	z.string(),
-	z.union([z.string(), z.number(), z.boolean(), z.null()]),
-);
-
-export const CreateMcpInvocationInputSchema = z.object({
-	toolName: z.enum([
-		'render.start',
-		'render.cancel',
-		'template.compile',
-		'export.publish',
-		'asset.delete',
-	]),
-	schemaVersion: z.string().min(1).max(20).default('v1'),
-	arguments: McpToolArgSchema,
-	capabilityToken: z.string().min(16).max(512).optional(),
-	requiredApprovalRole: z
-		.enum(['admin', 'render:operator', 'none'])
-		.default('none'),
-	simulateProxyTimeout: z.boolean().optional(),
+import {canonicalSha256} from '../../core/database/r09_batch1_store';
+import {reviewSchema} from '../../core/platform/workflow-review';
+const ref = z.uuid();
+const id = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
+const draft = z.strictObject({templateId: ref});
+export const tools = {
+	'studio.health': z.strictObject({}),
+	'template.compile': draft,
+	'render.start': z.strictObject({compositionId: id}),
+	'render.cancel': z.strictObject({jobId: ref}),
+	'export.publish': z.strictObject({
+		exportId: ref,
+		target: z.enum(['private', 'team', 'public']),
+	}),
+	'asset.delete': z.strictObject({assetId: ref}),
+	compose: z.strictObject({compositionId: id, templateId: ref}),
+	render: z.strictObject({compositionId: id}),
+	qa: z.strictObject({artifactId: ref}),
+	preview: draft,
+	bindAudio: z.strictObject({templateId: ref, assetId: ref}),
+	bindData: z.strictObject({templateId: ref, datasetId: ref}),
+	export: z.strictObject({artifactId: ref}),
+	inspect: draft,
+};
+export type Tool = keyof typeof tools;
+export const toolName = z.enum(Object.keys(tools) as Tool[]);
+export const McpToolArgSchema = z
+	.strictObject({
+		toolName,
+		arguments: z.record(z.string(), z.unknown()),
+		schemaVersion: z.literal('v1'),
+	})
+	.superRefine((v, ctx) => {
+		const parsed = tools[v.toolName].safeParse(v.arguments);
+		if (!parsed.success)
+			ctx.addIssue({
+				code: 'custom',
+				message: 'Invalid tool arguments',
+				path: ['arguments'],
+			});
+	});
+export const contracts = Object.keys(tools)
+	.sort()
+	.map((name) => ({name, inputSchema: z.toJSONSchema(tools[name as Tool])}));
+export const contractHash = canonicalSha256({version: '1.0.0', contracts});
+export const highRisk = (tool: Tool) =>
+	['export.publish', 'asset.delete', 'export'].includes(tool);
+export const journal = z.strictObject({
+	call: McpToolArgSchema,
+	subject: z.string(),
+	expires: z.int(),
+	digest: z.hash('sha256'),
+	review: reviewSchema.nullable(),
+	result: z
+		.strictObject({
+			kind: z.string(),
+			sha256: z.hash('sha256'),
+			value: z.string().max(32768),
+		})
+		.nullable(),
+	failure: z.string().nullable(),
 });
-
-export const UpdateMcpInvocationInputSchema = z.object({
-	expectedVersion: z.number().int().min(1),
-	approvalAction: z.enum(['APPROVE', 'REJECT', 'EXECUTE']).optional(),
-	reason: z.string().max(240).optional(),
-});
-
-export type CreateMcpInvocationInput = z.infer<
-	typeof CreateMcpInvocationInputSchema
->;
-
-export type McpToolInvocationPayload = {
-	toolName: CreateMcpInvocationInput['toolName'];
-	schemaVersion: string;
-	arguments: Record<string, string | number | boolean | null>;
-	capabilityVerified: boolean;
-	approvalState:
-		| 'AUTO_APPROVED'
-		| 'PENDING_APPROVAL'
-		| 'APPROVED'
-		| 'REJECTED'
-		| 'EXECUTED';
-	requiredApprovalRole: 'admin' | 'render:operator' | 'none';
-	invocationDigestSha256: string;
-	policyProxyOverheadMs: number;
-	degraded: boolean;
-	fallbackMode: string | null;
-	invokedAt: string;
+export type Invocation = z.infer<typeof journal>;
+export const sample = {
+	toolName: 'studio.health',
+	schemaVersion: 'v1',
+	arguments: {},
 };
