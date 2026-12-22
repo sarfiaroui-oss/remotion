@@ -43,6 +43,43 @@ const FORBIDDEN_DIFF_PATTERNS = [
 	},
 ];
 
+// Use executable lines as weights. Averaging per-file percentages would give
+// a one-line module the same influence as the entire persistence layer.
+export function lineCoverage(lcov) {
+	const seen = new Set();
+	let hit = 0,
+		total = 0;
+	const records = lcov.trim().split(/^end_of_record\r?$/m);
+	if (records.pop().trim()) throw new Error('Incomplete coverage file');
+	for (const row of records) {
+		const field = (name) => {
+			const matches = row
+				.split(/\r?\n/)
+				.filter((l) => l.startsWith(name + ':'));
+			if (matches.length !== 1)
+				throw new Error('Expected one coverage field ' + name);
+			return matches[0].slice(name.length + 1);
+		};
+		const file = field('SF');
+		const lines = field('LF'),
+			covered = field('LH');
+		if (
+			!file ||
+			seen.has(file) ||
+			!/^\d+$/.test(lines) ||
+			!/^\d+$/.test(covered) ||
+			Number(covered) > Number(lines)
+		)
+			throw new Error('Invalid coverage counters or source');
+		seen.add(file);
+		hit += Number(covered);
+		total += Number(lines);
+	}
+	if (!total || !Number.isSafeInteger(total))
+		throw new Error('No usable line coverage');
+	return (hit * 100) / total;
+}
+
 export function validatePrBody(body) {
 	const errors = [];
 	if (typeof body !== 'string' || body.trim().length === 0) {
@@ -50,7 +87,7 @@ export function validatePrBody(body) {
 	}
 
 	for (const section of REQUIRED_PR_SECTIONS) {
-		if (!body.includes(section)) {
+		if (!body.split(/\r?\n/).some((line) => line.trim() === section)) {
 			errors.push(`Missing required PR template section: ${section}`);
 		}
 	}
@@ -66,7 +103,9 @@ export function validatePrBody(body) {
 		}
 	}
 
-	const uncheckedMatches = body.match(/^\s*-\s*\[\s\]\s+.+$/gm);
+	if (!/^\s*[-*]\s+\[x\]\s+\S/im.test(body))
+		errors.push('Missing verified checklist evidence');
+	const uncheckedMatches = body.match(/^\s*[-*]\s*\[\s\]\s+.+$/gm);
 	if (uncheckedMatches && uncheckedMatches.length > 0) {
 		errors.push(
 			`Found ${uncheckedMatches.length} unchecked checklist item(s) in PR body`,
@@ -141,11 +180,18 @@ export function validateTestReport(report) {
 		return ['Test report JSON must be an object'];
 	}
 
-	const total = Number(report.total ?? 0);
-	const passed = Number(report.passed ?? 0);
-	const failed = Number(report.failed ?? 0);
-	const skipped = Number(report.skipped ?? 0);
-
+	const {total, passed, failed, skipped} = report;
+	if (
+		![total, passed, failed, skipped].every(
+			(n) => Number.isSafeInteger(n) && n >= 0,
+		)
+	) {
+		return ['All test counts must be nonnegative integers'];
+	}
+	if ('exitCode' in report && report.exitCode !== 0)
+		errors.push('Test process did not exit successfully');
+	if (total !== passed + failed + skipped)
+		errors.push('Inconsistent total test count');
 	if (!Number.isFinite(total) || total <= 0) {
 		errors.push(`Test report has 0 total tests (total=${report.total})`);
 	}

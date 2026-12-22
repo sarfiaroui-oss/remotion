@@ -61,6 +61,16 @@ export class R09UnifiedDatabase extends R09Batch16Database {
 		);
 		const sql = readFileSync(migrationPath, 'utf8');
 		this.db.exec(sql);
+		const migration = readFileSync(
+			resolve(import.meta.dir, 'migrations/20261221000000_foundation.sql'),
+			'utf8',
+		);
+		this.db.transaction(() => this.db.exec(migration)).immediate();
+		const domain = readFileSync(
+			resolve(import.meta.dir, 'migrations/20261222000000_domain.sql'),
+			'utf8',
+		);
+		this.db.transaction(() => this.db.exec(domain)).immediate();
 	}
 
 	recordExecutionRun(
@@ -338,53 +348,34 @@ export class R09UnifiedDatabase extends R09Batch16Database {
 	}): StreamEventRecord[] {
 		const afterSeq = Math.max(0, input.afterSeqId ?? 0);
 		const limit = Math.max(1, Math.min(200, input.limit ?? 50));
-		const rows =
-			input.featureId && input.entityId
-				? (this.db
-						.query(
-							`SELECT seq_id, event_id, tenant_id, feature_id, entity_id, event_type, source, data_json, created_at
-							 FROM remotion_stream_events
-							 WHERE tenant_id = ? AND feature_id = ? AND entity_id = ? AND seq_id > ?
-							 ORDER BY seq_id ASC
-							 LIMIT ?`,
-						)
-						.all(
-							input.tenantId,
-							input.featureId,
-							input.entityId,
-							afterSeq,
-							limit,
-						) as Array<{
-						seq_id: number;
-						event_id: string;
-						tenant_id: string;
-						feature_id: string;
-						entity_id: string;
-						event_type: string;
-						source: string;
-						data_json: string;
-						created_at: string;
-					}>)
-				: (this.db
-						.query(
-							`SELECT seq_id, event_id, tenant_id, feature_id, entity_id, event_type, source, data_json, created_at
-							 FROM remotion_stream_events
-							 WHERE tenant_id = ? AND seq_id > ?
-							 ORDER BY seq_id ASC
-							 LIMIT ?`,
-						)
-						.all(input.tenantId, afterSeq, limit) as Array<{
-						seq_id: number;
-						event_id: string;
-						tenant_id: string;
-						feature_id: string;
-						entity_id: string;
-						event_type: string;
-						source: string;
-						data_json: string;
-						created_at: string;
-					}>);
-
+		if (!Number.isSafeInteger(afterSeq) || !Number.isSafeInteger(limit))
+			throw new RangeError('Invalid stream cursor');
+		const rows = this.db
+			.query<
+				{
+					seq_id: number;
+					event_id: string;
+					tenant_id: string;
+					feature_id: string;
+					entity_id: string;
+					event_type: string;
+					source: string;
+					data_json: string;
+					created_at: string;
+				},
+				[string, number, string | null, string | null, number]
+			>(
+				`SELECT seq_id,event_id,tenant_id,feature_id,entity_id,event_type,source,data_json,created_at FROM remotion_stream_events
+ WHERE tenant_id=?1 AND seq_id>?2 AND (?3 IS NULL OR feature_id=?3) AND (?4 IS NULL OR entity_id=?4)
+ ORDER BY seq_id LIMIT ?5`,
+			)
+			.all(
+				input.tenantId,
+				afterSeq,
+				input.featureId ?? null,
+				input.entityId ?? null,
+				limit,
+			);
 		return rows.map((r) => ({
 			seqId: r.seq_id,
 			eventId: r.event_id,
@@ -438,9 +429,9 @@ export class R09UnifiedDatabase extends R09Batch16Database {
 				.query(
 					`UPDATE remotion_transactional_outbox
 					 SET status = 'CANCELLED'
-					 WHERE tenant_id = ? AND entity_id = ? AND status = 'PENDING'`,
+					 WHERE tenant_id = ? AND feature_id = ? AND entity_id = ? AND status = 'PENDING'`,
 				)
-				.run(tenantId, entityId);
+				.run(tenantId, featureId, entityId);
 
 			return {
 				cascadedRuns: runs.changes,

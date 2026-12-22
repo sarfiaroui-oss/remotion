@@ -1,4 +1,5 @@
 import {Database} from 'bun:sqlite';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {
 	createCipheriv,
 	createDecipheriv,
@@ -130,7 +131,7 @@ export function hmacSha256Verify(
 	if (expected.length !== actual.length) {
 		return false;
 	}
-	return timingSafeEqual(expected, actual);
+	return timingSafeEqual(new Uint8Array(expected), new Uint8Array(actual));
 }
 
 export function aes256GcmEncrypt(
@@ -144,12 +145,12 @@ export function aes256GcmEncrypt(
 			'Encryption key secret must be at least 32 characters',
 		);
 	}
-	const key = createHash('sha256').update(keySecret).digest();
+	const key = new Uint8Array(createHash('sha256').update(keySecret).digest());
 	const iv = randomBytes(12);
-	const cipher = createCipheriv('aes-256-gcm', key, iv);
+	const cipher = createCipheriv('aes-256-gcm', key, new Uint8Array(iv));
 	const encrypted = Buffer.concat([
-		cipher.update(plaintext, 'utf8'),
-		cipher.final(),
+		new Uint8Array(cipher.update(plaintext, 'utf8')),
+		new Uint8Array(cipher.final()),
 	]);
 	const tag = cipher.getAuthTag();
 	return {
@@ -170,16 +171,18 @@ export function aes256GcmDecrypt(
 			'Encryption key secret must be at least 32 characters',
 		);
 	}
-	const key = createHash('sha256').update(keySecret).digest();
+	const key = new Uint8Array(createHash('sha256').update(keySecret).digest());
 	const decipher = createDecipheriv(
 		'aes-256-gcm',
 		key,
-		Buffer.from(bundle.ivHex, 'hex'),
+		new Uint8Array(Buffer.from(bundle.ivHex, 'hex')),
 	);
-	decipher.setAuthTag(Buffer.from(bundle.tagHex, 'hex'));
+	decipher.setAuthTag(new Uint8Array(Buffer.from(bundle.tagHex, 'hex')));
 	const decrypted = Buffer.concat([
-		decipher.update(Buffer.from(bundle.ciphertextHex, 'hex')),
-		decipher.final(),
+		new Uint8Array(
+			decipher.update(new Uint8Array(Buffer.from(bundle.ciphertextHex, 'hex'))),
+		),
+		new Uint8Array(decipher.final()),
 	]);
 	return decrypted.toString('utf8');
 }
@@ -203,7 +206,7 @@ export function generateEd25519KeyPair(): Ed25519KeyPair {
 }
 
 export function ed25519Sign(payload: string, privateKeyPem: string): string {
-	return sign(null, Buffer.from(payload, 'utf8'), privateKeyPem).toString(
+	return sign(null, new TextEncoder().encode(payload), privateKeyPem).toString(
 		'base64url',
 	);
 }
@@ -216,9 +219,9 @@ export function ed25519Verify(
 	try {
 		return verify(
 			null,
-			Buffer.from(payload, 'utf8'),
+			new TextEncoder().encode(payload),
 			publicKeyPem,
-			Buffer.from(signatureBase64Url, 'base64url'),
+			new Uint8Array(Buffer.from(signatureBase64Url, 'base64url')),
 		);
 	} catch {
 		return false;
@@ -442,7 +445,9 @@ export class R09Batch1Database {
 
 	constructor(filename = ':memory:') {
 		this.db = new Database(filename, {create: true});
-		this.db.exec('PRAGMA journal_mode = WAL;');
+		this.db.exec(
+			'PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA recursive_triggers = ON;',
+		);
 		this.db.exec('PRAGMA foreign_keys = ON;');
 		createSqliteApiKeyStore(this.db);
 		const migrationPath = resolve(
@@ -461,48 +466,69 @@ export class R09Batch1Database {
 		cost = 1,
 		nowMs = Date.now(),
 	): {allowed: boolean; remaining: number; retryAfterMs: number} {
-		const bucketKey = `${tenantId}:${featureId}`;
-		const row = this.db
-			.query(
-				`SELECT tokens, capacity, refill_per_sec, last_refill_ms
+		if (
+			![capacity, refillPerSec, cost].every(
+				(x) => Number.isFinite(x) && x > 0,
+			) ||
+			cost > capacity ||
+			!Number.isSafeInteger(nowMs) ||
+			nowMs < 0
+		)
+			throw new RangeError('Invalid rate limit');
+		return this.db
+			.transaction(() => {
+				const bucketKey = JSON.stringify([tenantId, featureId]);
+				const row = this.db
+					.query(
+						`SELECT tokens, capacity, refill_per_sec, last_refill_ms
 				 FROM remotion_rate_limit_buckets
 				 WHERE bucket_key = ?`,
-			)
-			.get(bucketKey) as {
-			tokens: number;
-			capacity: number;
-			refill_per_sec: number;
-			last_refill_ms: number;
-		} | null;
+					)
+					.get(bucketKey) as {
+					tokens: number;
+					capacity: number;
+					refill_per_sec: number;
+					last_refill_ms: number;
+				} | null;
 
-		let tokens = capacity;
-		if (row) {
-			const elapsedSec = Math.max(0, (nowMs - row.last_refill_ms) / 1000);
-			tokens = Math.min(capacity, row.tokens + elapsedSec * row.refill_per_sec);
-		}
+				let tokens = capacity;
+				if (row) {
+					nowMs = Math.max(nowMs, row.last_refill_ms);
+					const elapsedSec = (nowMs - row.last_refill_ms) / 1000;
+					tokens = Math.min(
+						capacity,
+						row.tokens + elapsedSec * row.refill_per_sec,
+					);
+				}
 
-		if (tokens < cost) {
-			const deficit = cost - tokens;
-			const retryAfterMs = Math.ceil((deficit / refillPerSec) * 1000);
-			this.db
-				.query(
-					`INSERT INTO remotion_rate_limit_buckets (bucket_key, tenant_id, tokens, capacity, refill_per_sec, last_refill_ms)
+				if (tokens < cost) {
+					const deficit = cost - tokens;
+					const retryAfterMs = Math.ceil((deficit / refillPerSec) * 1000);
+					this.db
+						.query(
+							`INSERT INTO remotion_rate_limit_buckets (bucket_key, tenant_id, tokens, capacity, refill_per_sec, last_refill_ms)
 					 VALUES (?, ?, ?, ?, ?, ?)
-					 ON CONFLICT(bucket_key) DO UPDATE SET tokens = excluded.tokens, last_refill_ms = excluded.last_refill_ms`,
-				)
-				.run(bucketKey, tenantId, tokens, capacity, refillPerSec, nowMs);
-			return {allowed: false, remaining: 0, retryAfterMs};
-		}
+					 ON CONFLICT(bucket_key) DO UPDATE SET tokens = excluded.tokens, capacity=excluded.capacity, refill_per_sec=excluded.refill_per_sec, last_refill_ms = excluded.last_refill_ms`,
+						)
+						.run(bucketKey, tenantId, tokens, capacity, refillPerSec, nowMs);
+					return {allowed: false, remaining: 0, retryAfterMs};
+				}
 
-		const remaining = tokens - cost;
-		this.db
-			.query(
-				`INSERT INTO remotion_rate_limit_buckets (bucket_key, tenant_id, tokens, capacity, refill_per_sec, last_refill_ms)
+				const remaining = tokens - cost;
+				this.db
+					.query(
+						`INSERT INTO remotion_rate_limit_buckets (bucket_key, tenant_id, tokens, capacity, refill_per_sec, last_refill_ms)
 				 VALUES (?, ?, ?, ?, ?, ?)
 				 ON CONFLICT(bucket_key) DO UPDATE SET tokens = excluded.tokens, capacity = excluded.capacity, refill_per_sec = excluded.refill_per_sec, last_refill_ms = excluded.last_refill_ms`,
-			)
-			.run(bucketKey, tenantId, remaining, capacity, refillPerSec, nowMs);
-		return {allowed: true, remaining: Math.floor(remaining), retryAfterMs: 0};
+					)
+					.run(bucketKey, tenantId, remaining, capacity, refillPerSec, nowMs);
+				return {
+					allowed: true,
+					remaining: Math.floor(remaining),
+					retryAfterMs: 0,
+				};
+			})
+			.immediate();
 	}
 
 	recordUsage(input: {
@@ -514,85 +540,110 @@ export class R09Batch1Database {
 		unitType: string;
 		idempotencyKey: string;
 	}): UsageLedgerRow {
-		const existing = this.db
-			.query(
-				`SELECT ledger_id, tenant_id, feature_id, entity_id, actor_id, units, unit_type, idempotency_key, entry_checksum, created_at
+		if (
+			!Number.isSafeInteger(input.units) ||
+			input.units <= 0 ||
+			!input.idempotencyKey.trim()
+		)
+			throw new DomainHttpError(
+				400,
+				'INVALID_USAGE',
+				'Positive integer units and an idempotency key required',
+			);
+		return this.db
+			.transaction(() => {
+				const existing = this.db
+					.query(
+						`SELECT ledger_id, tenant_id, feature_id, entity_id, actor_id, units, unit_type, idempotency_key, entry_checksum, created_at
 				 FROM remotion_usage_ledger
 				 WHERE tenant_id = ? AND feature_id = ? AND idempotency_key = ?`,
-			)
-			.get(input.tenantId, input.featureId, input.idempotencyKey) as {
-			ledger_id: string;
-			tenant_id: string;
-			feature_id: string;
-			entity_id: string;
-			actor_id: string;
-			units: number;
-			unit_type: string;
-			idempotency_key: string;
-			entry_checksum: string;
-			created_at: string;
-		} | null;
+					)
+					.get(input.tenantId, input.featureId, input.idempotencyKey) as {
+					ledger_id: string;
+					tenant_id: string;
+					feature_id: string;
+					entity_id: string;
+					actor_id: string;
+					units: number;
+					unit_type: string;
+					idempotency_key: string;
+					entry_checksum: string;
+					created_at: string;
+				} | null;
 
-		if (existing) {
-			return {
-				ledgerId: existing.ledger_id,
-				tenantId: existing.tenant_id,
-				featureId: existing.feature_id,
-				entityId: existing.entity_id,
-				actorId: existing.actor_id,
-				units: existing.units,
-				unitType: existing.unit_type,
-				idempotencyKey: existing.idempotency_key,
-				entryChecksum: existing.entry_checksum,
-				createdAt: existing.created_at,
-			};
-		}
+				if (existing) {
+					if (
+						existing.entity_id !== input.entityId ||
+						existing.actor_id !== input.actorId ||
+						existing.units !== input.units ||
+						existing.unit_type !== input.unitType
+					)
+						throw new DomainHttpError(
+							409,
+							'USAGE_CONFLICT',
+							'Usage key already bound to different input',
+						);
+					return {
+						ledgerId: existing.ledger_id,
+						tenantId: existing.tenant_id,
+						featureId: existing.feature_id,
+						entityId: existing.entity_id,
+						actorId: existing.actor_id,
+						units: existing.units,
+						unitType: existing.unit_type,
+						idempotencyKey: existing.idempotency_key,
+						entryChecksum: existing.entry_checksum,
+						createdAt: existing.created_at,
+					};
+				}
 
-		const ledgerId = `ldg_${randomUUID()}`;
-		const createdAt = new Date().toISOString();
-		const entryChecksum = canonicalSha256({
-			ledgerId,
-			tenantId: input.tenantId,
-			featureId: input.featureId,
-			entityId: input.entityId,
-			actorId: input.actorId,
-			units: input.units,
-			unitType: input.unitType,
-			idempotencyKey: input.idempotencyKey,
-			createdAt,
-		});
+				const ledgerId = `ldg_${randomUUID()}`;
+				const createdAt = new Date().toISOString();
+				const entryChecksum = canonicalSha256({
+					ledgerId,
+					tenantId: input.tenantId,
+					featureId: input.featureId,
+					entityId: input.entityId,
+					actorId: input.actorId,
+					units: input.units,
+					unitType: input.unitType,
+					idempotencyKey: input.idempotencyKey,
+					createdAt,
+				});
 
-		this.db
-			.query(
-				`INSERT INTO remotion_usage_ledger
+				this.db
+					.query(
+						`INSERT INTO remotion_usage_ledger
 				 (ledger_id, tenant_id, feature_id, entity_id, actor_id, units, unit_type, idempotency_key, entry_checksum, created_at)
 				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			)
-			.run(
-				ledgerId,
-				input.tenantId,
-				input.featureId,
-				input.entityId,
-				input.actorId,
-				input.units,
-				input.unitType,
-				input.idempotencyKey,
-				entryChecksum,
-				createdAt,
-			);
+					)
+					.run(
+						ledgerId,
+						input.tenantId,
+						input.featureId,
+						input.entityId,
+						input.actorId,
+						input.units,
+						input.unitType,
+						input.idempotencyKey,
+						entryChecksum,
+						createdAt,
+					);
 
-		return {
-			ledgerId,
-			tenantId: input.tenantId,
-			featureId: input.featureId,
-			entityId: input.entityId,
-			actorId: input.actorId,
-			units: input.units,
-			unitType: input.unitType,
-			idempotencyKey: input.idempotencyKey,
-			entryChecksum,
-			createdAt,
-		};
+				return {
+					ledgerId,
+					tenantId: input.tenantId,
+					featureId: input.featureId,
+					entityId: input.entityId,
+					actorId: input.actorId,
+					units: input.units,
+					unitType: input.unitType,
+					idempotencyKey: input.idempotencyKey,
+					entryChecksum,
+					createdAt,
+				};
+			})
+			.immediate();
 	}
 
 	getTenantUsageTotal(tenantId: string, featureId: string | null): number {
@@ -624,63 +675,67 @@ export class R09Batch1Database {
 		entityId: string;
 		data: TData;
 	}): CloudEventEnvelope<TData> {
-		const lastRow = this.db
-			.query(
-				`SELECT event_hash FROM remotion_audit_events
+		return this.db
+			.transaction((): CloudEventEnvelope<TData> => {
+				const lastRow = this.db
+					.query(
+						`SELECT event_hash FROM remotion_audit_events
 				 WHERE tenant_id = ?
 				 ORDER BY seq DESC LIMIT 1`,
-			)
-			.get(input.tenantId) as {event_hash: string} | null;
+					)
+					.get(input.tenantId) as {event_hash: string} | null;
 
-		const prevHash = lastRow ? lastRow.event_hash : 'GENESIS';
-		const eventId = `evt_${randomUUID()}`;
-		const createdAt = new Date().toISOString();
-		const dataJson = stableSerialize(input.data);
-		const eventHash = canonicalSha256({
-			eventId,
-			eventType: input.eventType,
-			source: input.source,
-			tenantId: input.tenantId,
-			actorId: input.actorId,
-			entityId: input.entityId,
-			dataJson,
-			prevHash,
-			createdAt,
-		});
+				const prevHash = lastRow ? lastRow.event_hash : 'GENESIS';
+				const eventId = `evt_${randomUUID()}`;
+				const createdAt = new Date().toISOString();
+				const dataJson = stableSerialize(input.data);
+				const eventHash = canonicalSha256({
+					eventId,
+					eventType: input.eventType,
+					source: input.source,
+					tenantId: input.tenantId,
+					actorId: input.actorId,
+					entityId: input.entityId,
+					dataJson,
+					prevHash,
+					createdAt,
+				});
 
-		this.db
-			.query(
-				`INSERT INTO remotion_audit_events
+				this.db
+					.query(
+						`INSERT INTO remotion_audit_events
 				 (event_id, specversion, event_type, source, tenant_id, actor_id, entity_id, data_json, prev_hash, event_hash, created_at)
 				 VALUES (?, '1.0', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			)
-			.run(
-				eventId,
-				input.eventType,
-				input.source,
-				input.tenantId,
-				input.actorId,
-				input.entityId,
-				dataJson,
-				prevHash,
-				eventHash,
-				createdAt,
-			);
+					)
+					.run(
+						eventId,
+						input.eventType,
+						input.source,
+						input.tenantId,
+						input.actorId,
+						input.entityId,
+						dataJson,
+						prevHash,
+						eventHash,
+						createdAt,
+					);
 
-		return {
-			specversion: '1.0',
-			id: eventId,
-			type: input.eventType,
-			source: input.source,
-			time: createdAt,
-			datacontenttype: 'application/json',
-			tenantid: input.tenantId,
-			actorid: input.actorId,
-			subject: input.entityId,
-			data: input.data,
-			prevHash,
-			eventHash,
-		};
+				return {
+					specversion: '1.0',
+					id: eventId,
+					type: input.eventType,
+					source: input.source,
+					time: createdAt,
+					datacontenttype: 'application/json',
+					tenantid: input.tenantId,
+					actorid: input.actorId,
+					subject: input.entityId,
+					data: input.data,
+					prevHash,
+					eventHash,
+				};
+			})
+			.immediate();
 	}
 
 	listAuditEvents(tenantId: string, entityId: string): CloudEventEnvelope[] {
@@ -770,6 +825,88 @@ export class R09Batch1Database {
 	}
 }
 
+// Some feature adapters predate the tenant argument on raw reads. Keep their
+// one-argument call shape while requiring a trusted request or worker scope.
+const tenants = new AsyncLocalStorage<string>();
+export function withFeatureTenant<T>(tenantId: string, operation: () => T): T {
+	return tenants.run(requireFeatureTenant(tenantId), operation);
+}
+
+export function requireFeatureTenant(tenantId: string | null): string {
+	const scope = tenants.getStore();
+	const id = tenantId ?? scope;
+	if (
+		typeof id !== 'string' ||
+		!id.trim() ||
+		(scope !== undefined && scope !== id)
+	)
+		throw new DomainHttpError(
+			403,
+			'TENANT_MISMATCH',
+			'A matching tenant context is required',
+		);
+	return id;
+}
+
+// A delete races with both edits and other deletes. Never report a tombstone
+// unless this connection actually committed it at the observed version.
+export function commitDeletion<T>(
+	db: Database,
+	table: string,
+	current: EntityRecord<T>,
+	expectedVersion: number | null,
+	status: 'DELETED' | 'SOFT_DELETED',
+): EntityRecord<T> {
+	if (
+		!/^(?:remotion_[a-z0-9_]+_f[0-9]{2}|r09_f[0-9]{2}_[a-z0-9_]+)$/.test(table)
+	)
+		throw new Error('Unknown feature table');
+	if (expectedVersion !== null && expectedVersion !== current.version)
+		throw new DomainHttpError(
+			409,
+			'VERSION_CONFLICT',
+			'Reload the latest version before deleting',
+		);
+	const now = new Date().toISOString();
+	const version = current.version + 1;
+	const auditChecksum = canonicalSha256({
+		id: current.id,
+		tenantId: current.tenantId,
+		idempotencyKey: current.idempotencyKey,
+		status,
+		version,
+		deletedAt: now,
+		previous: current.auditChecksum,
+	});
+	const result = db
+		.query(`UPDATE ${table} SET status=?, deleted_at=?, version=?, updated_at=?, audit_checksum=?
+ WHERE id=? AND tenant_id=? AND version=? AND deleted_at IS NULL`)
+		.run(
+			status,
+			now,
+			version,
+			now,
+			auditChecksum,
+			current.id,
+			current.tenantId,
+			current.version,
+		);
+	if (result.changes !== 1)
+		throw new DomainHttpError(
+			409,
+			'VERSION_CONFLICT',
+			'Concurrent modification during deletion',
+		);
+	return {
+		...current,
+		status,
+		version,
+		deletedAt: now,
+		updatedAt: now,
+		auditChecksum,
+	};
+}
+
 export class R09EntityRepository<TPayload> {
 	private readonly db: Database;
 	private readonly table: Batch1TableName;
@@ -852,14 +989,17 @@ export class R09EntityRepository<TPayload> {
 		return row ? this.mapRow(row) : null;
 	}
 
-	getRawById(id: string): EntityRecord<TPayload> | null {
+	getRawById(
+		id: string,
+		tenantId: string | null = null,
+	): EntityRecord<TPayload> | null {
 		const row = this.db
 			.query(
 				`SELECT id, tenant_id, idempotency_key, status, payload_json, audit_checksum, version, deleted_at, created_at, updated_at
 				 FROM ${this.table}
-				 WHERE id = ?`,
+				 WHERE id = ? AND tenant_id = ?`,
 			)
-			.get(id) as {
+			.get(id, requireFeatureTenant(tenantId)) as {
 			id: string;
 			tenant_id: string;
 			idempotency_key: string;
@@ -953,19 +1093,12 @@ export class R09EntityRepository<TPayload> {
 		status: string;
 		payload: TPayload;
 	}): EntityRecord<TPayload> {
-		const raw = this.getRawById(input.id);
+		const raw = this.getRawById(input.id, input.tenantId);
 		if (!raw) {
 			throw new DomainHttpError(
 				404,
 				'NOT_FOUND',
 				`Entity ${input.id} not found`,
-			);
-		}
-		if (raw.tenantId !== input.tenantId) {
-			throw new DomainHttpError(
-				403,
-				'TENANT_MISMATCH',
-				'Cross-tenant mutation is forbidden',
 			);
 		}
 		if (raw.deletedAt !== null) {
@@ -1023,17 +1156,14 @@ export class R09EntityRepository<TPayload> {
 		};
 	}
 
-	softDelete(tenantId: string, id: string): EntityRecord<TPayload> {
-		const raw = this.getRawById(id);
+	softDelete(
+		tenantId: string,
+		id: string,
+		expectedVersion: number | null = null,
+	): EntityRecord<TPayload> {
+		const raw = this.getRawById(id, tenantId);
 		if (!raw) {
 			throw new DomainHttpError(404, 'NOT_FOUND', `Entity ${id} not found`);
-		}
-		if (raw.tenantId !== tenantId) {
-			throw new DomainHttpError(
-				403,
-				'TENANT_MISMATCH',
-				'Cross-tenant deletion is forbidden',
-			);
 		}
 		if (raw.deletedAt !== null) {
 			throw new DomainHttpError(
@@ -1042,21 +1172,6 @@ export class R09EntityRepository<TPayload> {
 				`Entity ${id} has already been soft-deleted`,
 			);
 		}
-		const now = new Date().toISOString();
-		const nextVersion = raw.version + 1;
-		this.db
-			.query(
-				`UPDATE ${this.table}
-				 SET status = 'DELETED', deleted_at = ?, version = ?, updated_at = ?
-				 WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL`,
-			)
-			.run(now, nextVersion, now, id, tenantId);
-		return {
-			...raw,
-			status: 'DELETED',
-			deletedAt: now,
-			version: nextVersion,
-			updatedAt: now,
-		};
+		return commitDeletion(this.db, this.table, raw, expectedVersion, 'DELETED');
 	}
 }

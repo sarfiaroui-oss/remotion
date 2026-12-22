@@ -10,6 +10,12 @@ type PortConfig = {
 let cached: PortConfig | null = null;
 
 export const getPortConfig = (preferIpv4: boolean): PortConfig => {
+	// A local worker can explicitly deny network exposure. This also avoids
+	// interface enumeration when the operating system prohibits it.
+	if (process.env.REMOTION_RENDERER_LOOPBACK_ONLY === '1') {
+		return {host: '127.0.0.1', hostsToTry: ['127.0.0.1']};
+	}
+
 	if (cached) {
 		return cached;
 	}
