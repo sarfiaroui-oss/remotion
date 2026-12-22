@@ -18,6 +18,7 @@ export type OpticalFlowPayload = any;
 export type TsxAstGuardPayload = any;
 import {
 	canonicalSha256,
+	commitDeletion,
 	DomainHttpError,
 	stableSerialize,
 	type EntityRecord,
@@ -253,7 +254,11 @@ export class R09Batch15EntityRepository<TPayload> {
 		};
 	}
 
-	softDelete(tenantId: string, id: string): EntityRecord<TPayload> {
+	softDelete(
+		tenantId: string,
+		id: string,
+		expectedVersion: number | null = null,
+	): EntityRecord<TPayload> {
 		const existing = this.getIncludingDeletedById(tenantId, id);
 		if (!existing) {
 			throw new DomainHttpError(404, 'NOT_FOUND', `Record ${id} not found`);
@@ -265,22 +270,13 @@ export class R09Batch15EntityRepository<TPayload> {
 				`Record ${id} already deleted`,
 			);
 		}
-		const now = new Date().toISOString();
-		const nextVersion = existing.version + 1;
-		this.db
-			.query(
-				`UPDATE ${this.table}
-				 SET deleted_at = ?, status = 'DELETED', version = ?, updated_at = ?
-				 WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL`,
-			)
-			.run(now, nextVersion, now, id, tenantId);
-		return {
-			...existing,
-			status: 'DELETED',
-			version: nextVersion,
-			deletedAt: now,
-			updatedAt: now,
-		};
+		return commitDeletion(
+			this.db,
+			this.table,
+			existing,
+			expectedVersion,
+			'DELETED',
+		);
 	}
 }
 

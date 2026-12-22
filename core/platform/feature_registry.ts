@@ -1,9 +1,11 @@
+import type {Domain} from './domain';
 export type RegisteredFeature = {
 	featureId: string;
 	batch: number;
 	name: string;
 	primaryRoute: string;
 	aliasRoute: string;
+	domain?: () => Domain;
 };
 
 export const R09_FEATURE_REGISTRY: readonly RegisteredFeature[] = [
@@ -261,6 +263,9 @@ export const R09_FEATURE_REGISTRY: readonly RegisteredFeature[] = [
 	},
 	{
 		featureId: 'R09-F35',
+		domain: () =>
+			require('../../ai/autonomous-v2/self_optimizing_autonomous_domain_agent_v2_service')
+				.default,
 		batch: 7,
 		name: 'Self-Optimizing Autonomous Domain Agent v2',
 		primaryRoute: '/api/v2/remotion/self-optimizing-autonomous-domain-agent-v2',
@@ -591,74 +596,147 @@ export const R09_FEATURE_REGISTRY: readonly RegisteredFeature[] = [
 ] as const;
 
 export function buildUnifiedOpenApiSpec(): Record<string, unknown> {
-	const paths: Record<string, unknown> = {
-		'/api/v2/remotion/health': {
-			get: {summary: 'Unified Remotion R09 platform health'},
-		},
-		'/api/v2/remotion/openapi.json': {
-			get: {summary: 'OpenAPI 3.1.0 specification for all 55 R09 features'},
-		},
-		'/api/v2/session/bootstrap': {
-			get: {summary: 'Authenticated session bootstrap (R09-F38)'},
-		},
-		'/api/v2/remotion/usage': {
-			get: {summary: 'Tenant immutable usage ledger summary'},
-		},
-		'/api/v2/remotion/audit': {
-			get: {summary: 'Tenant CloudEvents audit log'},
-		},
-		'/api/v2/remotion/audit/verify': {
-			get: {summary: 'Verify SHA-256 audit hash-chain integrity'},
-		},
-		'/api/v2/remotion/events/stream': {
-			get: {summary: 'Live CloudEvents 1.0 SSE stream (text/event-stream)'},
-		},
-	};
-
-	for (const f of R09_FEATURE_REGISTRY) {
-		paths[f.primaryRoute] = {
-			get: {summary: `List ${f.featureId}: ${f.name}`},
-			post: {summary: `Create ${f.featureId}: ${f.name}`},
-		};
-		paths[`${f.primaryRoute}/{id}`] = {
-			get: {summary: `Get ${f.featureId} by ID`},
-			patch: {summary: `Update ${f.featureId} with optimistic lock`},
-			delete: {summary: `Cascading soft-delete ${f.featureId}`},
-		};
-		paths[`${f.primaryRoute}/{id}/execute`] = {
-			post: {
-				summary: `Execute & compile deterministic artifact for ${f.featureId}`,
+	const paths: Record<string, unknown> = {};
+	const operation = (
+		summary: string,
+		write = false,
+		body = false,
+		stream = false,
+		create = false,
+	) => ({
+		summary,
+		...(write
+			? {
+					parameters: [
+						{
+							name: 'Idempotency-Key',
+							in: 'header',
+							required: true,
+							schema: {type: 'string', minLength: 1, maxLength: 128},
+						},
+					],
+				}
+			: {}),
+		...(body
+			? {
+					requestBody: {
+						required: true,
+						content: {'application/json': {schema: {type: 'object'}}},
+					},
+				}
+			: {}),
+		responses: {
+			[create ? '201' : '200']: {
+				description: summary,
+				content: {
+					[stream ? 'text/event-stream' : 'application/json']: {
+						schema: {type: stream ? 'string' : 'object'},
+					},
+				},
 			},
-		};
-		paths[`${f.primaryRoute}/{id}/verify`] = {
-			post: {summary: `Verify cryptographic signatures for ${f.featureId}`},
-		};
-		paths[`${f.primaryRoute}/{id}/runs`] = {
-			get: {summary: `List normalized child execution runs for ${f.featureId}`},
-		};
-		paths[`${f.primaryRoute}/{id}/artifacts`] = {
-			get: {summary: `List compiled artifacts for ${f.featureId}`},
-		};
-		paths[`${f.primaryRoute}/{id}/events`] = {
-			get: {summary: `Live SSE event stream for ${f.featureId} entity`},
+			default: {description: 'Request rejected'},
+		},
+	});
+	for (const route of [
+		'health',
+		'openapi.json',
+		'usage',
+		'audit',
+		'audit/verify',
+		'events/stream',
+	]) {
+		paths['/api/v2/remotion/' + route] = {
+			get: operation(route, false, false, route === 'events/stream'),
 		};
 	}
-
+	paths['/api/v2/session/bootstrap'] = {
+		get: operation('Authenticated session'),
+	};
+	const parameters = [
+		{
+			name: 'id',
+			in: 'path',
+			required: true,
+			schema: {type: 'string', format: 'uuid'},
+		},
+	];
+	const mutate = (summary: string, body = false) => {
+		const op = operation(summary, true, body);
+		return {
+			...op,
+			parameters: [
+				...(op.parameters ?? []),
+				{
+					name: 'If-Match',
+					in: 'header',
+					required: true,
+					schema: {type: 'string'},
+				},
+			],
+		};
+	};
+	for (const f of R09_FEATURE_REGISTRY)
+		for (const route of [f.primaryRoute, f.aliasRoute]) {
+			if (f.domain) {
+				paths[route] = {
+					get: operation('List ' + f.name),
+					post: operation('Create ' + f.name, true, true, false, true),
+				};
+				paths[route + '/{id}'] = {
+					parameters,
+					get: operation('Inspect ' + f.name),
+					patch: mutate('Transition ' + f.name, true),
+					delete: mutate('Archive ' + f.name),
+				};
+				paths[route + '/{id}/stream'] = {
+					parameters,
+					get: operation('Follow ' + f.name, false, false, true),
+				};
+			}
+			const path = route + '/drafts',
+				item = path + '/{id}';
+			paths[path] = {
+				get: operation('List drafts for ' + f.name),
+				post: operation('Create draft for ' + f.name, true, true, false, true),
+			};
+			paths[item] = {
+				parameters,
+				get: operation('Read draft'),
+				patch: mutate('Edit draft', true),
+				delete: mutate('Archive draft'),
+			};
+			paths[item + '/execute'] = {
+				parameters,
+				post: mutate('Compile a draft artifact'),
+			};
+			paths[item + '/verify'] = {
+				parameters,
+				post: operation('Verify saved artifacts'),
+			};
+			for (const sub of ['runs', 'artifacts', 'events'])
+				paths[item + '/' + sub] = {
+					parameters,
+					get: operation('Read draft ' + sub, false, false, sub === 'events'),
+				};
+		}
 	return {
 		openapi: '3.1.0',
 		info: {
-			title: 'Remotion R09 Unified Programmatic Video Platform API',
+			title: 'Remotion Studio draft API',
 			version: '2.0.0',
 			description:
-				'Unified 4-layer production API covering Batches 1–11 (R09-F01..R09-F55) with fail-closed auth, normalized execution runs, compiled artifacts, cascading soft-deletes, and live CloudEvents SSE.',
+				'Tenant-scoped draft and artifact compilation for ' +
+				R09_FEATURE_REGISTRY.length +
+				' registered features.',
 		},
 		components: {
 			securitySchemes: {
 				ApiKeyAuth: {type: 'apiKey', in: 'header', name: 'x-api-key'},
 				BearerSessionAuth: {type: 'http', scheme: 'bearer'},
+				CookieAuth: {type: 'apiKey', in: 'cookie', name: 'remotion_session'},
 			},
 		},
-		security: [{ApiKeyAuth: []}, {BearerSessionAuth: []}],
+		security: [{ApiKeyAuth: []}, {BearerSessionAuth: []}, {CookieAuth: []}],
 		paths,
 	};
 }

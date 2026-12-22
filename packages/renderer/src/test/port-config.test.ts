@@ -3,6 +3,7 @@ import type {NetworkInterfaceInfo} from 'os';
 import {
 	flattenNetworkInterfaces,
 	getHostToBind,
+	getPortConfig,
 	getHostsToTry,
 } from '../port-config';
 
@@ -290,4 +291,22 @@ test('Port config on M1 Mac', () => {
 test('Port config on M1 Mac', () => {
 	const hostToBind = getHostsToTry(flattenNetworkInterfaces(macOsM1Interfaces));
 	expect(hostToBind).toEqual(['::1', '127.0.0.1', '::', '0.0.0.0']);
+});
+
+test('a restricted worker never offers wildcard hosts in loopback-only mode', () => {
+	const saved = process.env.REMOTION_RENDERER_LOOPBACK_ONLY;
+	try {
+		process.env.REMOTION_RENDERER_LOOPBACK_ONLY = '1';
+		for (const ipv4 of [true, false]) {
+			const config = getPortConfig(ipv4);
+			expect(config.host).toBe('127.0.0.1');
+			expect(config.hostsToTry).toEqual(['127.0.0.1']);
+		}
+	} finally {
+		if (saved === undefined) {
+			delete process.env.REMOTION_RENDERER_LOOPBACK_ONLY;
+		} else {
+			process.env.REMOTION_RENDERER_LOOPBACK_ONLY = saved;
+		}
+	}
 });

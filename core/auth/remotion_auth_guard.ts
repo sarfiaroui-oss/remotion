@@ -118,7 +118,7 @@ export function seedSqliteApiKey(
 ): string {
 	const lookupHash = hashApiKeyLookup(params.raw_key);
 	db.query(
-		`INSERT OR REPLACE INTO remotion_api_keys
+		`INSERT INTO remotion_api_keys
 		 (id, tenant_id, actor_id, lookup_hash, roles_json, revoked_at, expires_at, created_at)
 		 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
 	).run(
@@ -143,7 +143,7 @@ export function signSessionToken(
 	},
 	signingSecret: string,
 ): string {
-	if (signingSecret.length < 32) {
+	if (signingSecret.trim().length < 32) {
 		throw new Error('Signing secret must be at least 32 characters long');
 	}
 	const bodyB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString(
@@ -164,6 +164,7 @@ function verifySignedSessionToken(
 	actor_id: string;
 	roles: readonly RemotionRole[];
 } | null {
+	if (signingSecret.trim().length < 32 || token.length > 8192) return null;
 	const parts = token.split('.');
 	if (parts.length !== 3 || parts[0] !== 'rsess') {
 		return null;
@@ -178,7 +179,7 @@ function verifySignedSessionToken(
 	const expectedBuf = Buffer.from(expectedSig, 'utf8');
 	if (
 		providedBuf.length !== expectedBuf.length ||
-		!timingSafeEqual(providedBuf, expectedBuf)
+		!timingSafeEqual(new Uint8Array(providedBuf), new Uint8Array(expectedBuf))
 	) {
 		return null;
 	}
@@ -193,6 +194,7 @@ function verifySignedSessionToken(
 			typeof decoded.actor_id !== 'string' ||
 			decoded.actor_id.trim().length === 0 ||
 			typeof decoded.exp_ms !== 'number' ||
+			!Number.isSafeInteger(decoded.exp_ms) ||
 			decoded.exp_ms <= nowMs ||
 			!Array.isArray(decoded.roles)
 		) {
@@ -260,6 +262,20 @@ export function authenticateAndAuthorizeRequest(
 	const apiKeyHeader = request.headers.get('x-api-key')?.trim() ?? '';
 	const cookieToken = extractSessionCookie(request.headers.get('cookie'));
 
+	if (
+		!Number.isSafeInteger(now) ||
+		[authHeader, apiKeyHeader, cookieToken].filter(Boolean).length !== 1 ||
+		(authHeader && !/^Bearer [^\s]+$/i.test(authHeader)) ||
+		apiKeyHeader.length > 4096
+	) {
+		return {
+			ok: false,
+			status: 401,
+			code: 'UNAUTHENTICATED',
+			message: 'Provide one valid credential',
+			correlation_id: correlationId,
+		};
+	}
 	let bearerToken: string | null = null;
 	if (authHeader.toLowerCase().startsWith('bearer ')) {
 		bearerToken = authHeader.slice(7).trim();
@@ -303,7 +319,13 @@ export function authenticateAndAuthorizeRequest(
 		if (rawKey !== null && rawKey.length > 0) {
 			const lookupHash = hashApiKeyLookup(rawKey);
 			const record = config.apiKeyStore.findByLookupHash(lookupHash);
-			if (record !== null && record.revoked_at === null) {
+			if (
+				record !== null &&
+				record.revoked_at === null &&
+				record.actor_id.trim() &&
+				record.tenant_id.trim() &&
+				record.lookup_hash === lookupHash
+			) {
 				const notExpired =
 					record.expires_at === null || Date.parse(record.expires_at) > now;
 				if (notExpired) {

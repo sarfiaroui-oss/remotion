@@ -1,232 +1,119 @@
-import {randomUUID} from 'node:crypto';
+import {z} from 'zod';
+import {canonicalSha256} from '../../core/database/r09_batch1_store';
+import {R09Batch7EntityRepository} from '../../core/database/r09_batch7_store';
+import {claim, defineDomain, fail, operator} from '../../core/platform/domain';
+import {review} from '../../core/platform/workflow-review';
 import {
-	canonicalSha256,
-	DomainHttpError,
-	type EntityRecord,
-	TenantCircuitBreaker,
-	validateAcyclicDag,
-} from '../../core/database/r09_batch1_store';
-import type {R09Batch7Database} from '../../core/database/r09_batch7_store';
-import {AutonomousAgentV2Adapter} from './self_optimizing_autonomous_domain_agent_v2_adapter';
+	preview,
+	advance,
+	compensate,
+	offline,
+} from './self_optimizing_autonomous_domain_agent_v2_adapter';
 import {
-	type AutonomousAgentRunPayload,
-	CreateAutonomousAgentRunInputSchema,
-	R09F35_EVENT_TYPE,
-	UpdateAutonomousAgentRunInputSchema,
+	run,
+	request,
+	bind,
+	sample,
+	type Run,
 } from './self_optimizing_autonomous_domain_agent_v2_schema';
-
-export type RequestContext = {
-	tenantId: string;
-	actorId: string;
-};
-
-export class AutonomousAgentV2Service {
-	private readonly store: R09Batch7Database;
-	private readonly adapter: AutonomousAgentV2Adapter;
-	private readonly breaker: TenantCircuitBreaker;
-
-	constructor(store: R09Batch7Database) {
-		this.store = store;
-		this.adapter = new AutonomousAgentV2Adapter(store);
-		this.breaker = new TenantCircuitBreaker(5, 30_000, 30_000);
-	}
-
-	create(
-		ctx: RequestContext,
-		rawInput: unknown,
-		idempotencyKey: string,
-	): {record: EntityRecord<AutonomousAgentRunPayload>; replayed: boolean} {
-		if (!idempotencyKey || idempotencyKey.trim().length < 8) {
-			throw new DomainHttpError(
-				400,
-				'MISSING_IDEMPOTENCY_KEY',
-				'Idempotency-Key header (>= 8 chars) is required',
-			);
-		}
-
-		const rate = this.store.consumeRateLimit(ctx.tenantId, 'R09-F35');
-		if (!rate.allowed) {
-			throw new DomainHttpError(
-				429,
-				'RATE_LIMITED',
-				'Per-tenant rate limit exceeded for R09-F35',
-				{retryAfterMs: rate.retryAfterMs},
-			);
-		}
-
-		const existing = this.adapter.findByIdempotencyKey(
-			ctx.tenantId,
-			idempotencyKey,
-		);
-		if (existing) {
-			if (existing.deletedAt !== null) {
-				throw new DomainHttpError(
-					410,
-					'ENTITY_DELETED',
-					'Idempotency key refers to a soft-deleted agent run and cannot be resurrected',
-				);
-			}
-			return {record: existing, replayed: true};
-		}
-
-		const parsed = CreateAutonomousAgentRunInputSchema.safeParse(rawInput);
-		if (!parsed.success) {
-			throw new DomainHttpError(
-				400,
-				'VALIDATION_ERROR',
-				'Invalid R09-F35 autonomous agent payload',
-				{issues: parsed.error.issues},
-			);
-		}
-
-		const input = parsed.data;
-		const executionOrder = validateAcyclicDag(
-			input.planSteps.map((s) => ({id: s.id, dependsOn: s.dependsOn})),
-		);
-
-		let degraded = false;
-		let fallbackMode: string | null = null;
+export default defineDomain<Run>({
+	event: 'com.atelier.r09.self_optimizing_autonomous_domain_agent_v2.v1',
+	repo: (s) =>
+		new R09Batch7EntityRepository<Run>(s, 'remotion_autonomous_agent_runs_f35'),
+	schema: run,
+	create(c, raw) {
+		const input = request.parse(raw);
 		if (
-			this.breaker.getState(ctx.tenantId) === 'OPEN' ||
-			input.simulatePlannerOutage
-		) {
-			if (input.simulatePlannerOutage) {
-				this.breaker.recordFailure(ctx.tenantId);
-			}
-			degraded = true;
-			fallbackMode = 'single_step_deterministic_plan';
-		} else {
-			this.breaker.recordSuccess(ctx.tenantId);
-		}
-
-		const effectiveOrder = degraded
-			? executionOrder.slice(0, 1)
-			: executionOrder;
-		const spinUpSlaMet = input.sandboxSpinUpMs < 1500;
-		const planDigestSha256 = canonicalSha256({
-			tenantId: ctx.tenantId,
-			goal: input.goal,
-			executionOrder: effectiveOrder,
-			budgetCents: input.budgetCents,
-		});
-
-		const payload: AutonomousAgentRunPayload = {
-			goal: input.goal,
-			maxIterations: input.maxIterations,
-			budgetCents: input.budgetCents,
-			sandboxSpinUpMs: input.sandboxSpinUpMs,
-			spinUpSlaMet,
-			executionOrder: effectiveOrder,
-			planDigestSha256,
-			degraded,
-			fallbackMode,
-			plannedAt: new Date().toISOString(),
+			/diffusion_training|train_lora|pytorch_finetune|desktop_nle_timeline_override/i.test(
+				input.goal,
+			)
+		)
+			fail(400, 'BOUNDARY_VIOLATION');
+		const payload: Run = {
+			subject: c.actor,
+			request: input,
+			preview: preview(c, input.goal),
+			spent: 0,
+			reserved: 0,
+			history: [],
+			output: null,
+			cursor: 0,
+			digest: canonicalSha256(input),
+			order: [],
+			review: null,
+			failure: null,
+			degraded: false,
 		};
-
-		const id = `agt_${randomUUID()}`;
-		const record = this.adapter.insert({
-			id,
-			tenantId: ctx.tenantId,
-			idempotencyKey,
-			status: 'PLANNED',
-			payload,
-		});
-
-		this.store.recordUsage({
-			tenantId: ctx.tenantId,
-			featureId: 'R09-F35',
-			entityId: record.id,
-			actorId: ctx.actorId,
-			units: effectiveOrder.length,
-			unitType: 'agent_plan_steps',
-			idempotencyKey,
-		});
-
-		this.store.appendAuditEvent({
-			eventType: R09F35_EVENT_TYPE,
-			source: '/api/v2/remotion/self-optimizing-autonomous-domain-agent-v2',
-			tenantId: ctx.tenantId,
-			actorId: ctx.actorId,
-			entityId: record.id,
-			data: {
-				action: 'AGENT_RUN_PLANNED',
-				stepCount: effectiveOrder.length,
-				spinUpSlaMet,
-			},
-		});
-
-		return {record, replayed: false};
-	}
-
-	getById(
-		ctx: RequestContext,
-		id: string,
-	): EntityRecord<AutonomousAgentRunPayload> {
-		const record = this.adapter.getActiveById(ctx.tenantId, id);
-		if (!record) {
-			throw new DomainHttpError(404, 'NOT_FOUND', `Agent run ${id} not found`);
+		if (!input.planSteps)
+			return c.env.R09_PLANNER_URL
+				? {payload, status: 'PLANNING', lane: 'planner'}
+				: offline(payload, 'LOCAL_PLAN');
+		return {
+			payload: {...payload, ...bind(input.planSteps, c.actor, input)},
+			status: 'PENDING_APPROVAL',
+			lane: null,
+		};
+	},
+	edit(c, row, raw) {
+		operator(c);
+		const p = row.payload;
+		if (
+			z.strictObject({decision: z.literal('cancel')}).safeParse(raw).success
+		) {
+			if (!['PENDING_APPROVAL', 'RUNNING', 'PLANNING'].includes(row.status))
+				fail(409, 'TERMINAL');
+			return compensate(p, 'CANCELLED');
 		}
-		return record;
-	}
-
-	list(
-		ctx: RequestContext,
-		limit = 50,
-	): EntityRecord<AutonomousAgentRunPayload>[] {
-		return this.adapter.listActive(ctx.tenantId, limit);
-	}
-
-	update(
-		ctx: RequestContext,
-		id: string,
-		rawInput: unknown,
-	): EntityRecord<AutonomousAgentRunPayload> {
-		const parsed = UpdateAutonomousAgentRunInputSchema.safeParse(rawInput);
-		if (!parsed.success) {
-			throw new DomainHttpError(
-				400,
-				'VALIDATION_ERROR',
-				'Invalid R09-F35 update payload',
-				{issues: parsed.error.issues},
-			);
-		}
-		const current = this.adapter.getActiveById(ctx.tenantId, id);
-		if (!current) {
-			throw new DomainHttpError(404, 'NOT_FOUND', `Agent run ${id} not found`);
-		}
-		const updated = this.adapter.updateWithOptimisticLock({
-			id,
-			tenantId: ctx.tenantId,
-			expectedVersion: parsed.data.expectedVersion,
-			status: parsed.data.status ?? current.status,
-			payload: current.payload,
-		});
-
-		this.store.appendAuditEvent({
-			eventType: R09F35_EVENT_TYPE,
-			source: '/api/v2/remotion/self-optimizing-autonomous-domain-agent-v2',
-			tenantId: ctx.tenantId,
-			actorId: ctx.actorId,
-			entityId: updated.id,
-			data: {action: 'UPDATED', status: updated.status},
-		});
-
-		return updated;
-	}
-
-	remove(
-		ctx: RequestContext,
-		id: string,
-	): EntityRecord<AutonomousAgentRunPayload> {
-		const deleted = this.adapter.softDelete(ctx.tenantId, id);
-		this.store.appendAuditEvent({
-			eventType: R09F35_EVENT_TYPE,
-			source: '/api/v2/remotion/self-optimizing-autonomous-domain-agent-v2',
-			tenantId: ctx.tenantId,
-			actorId: ctx.actorId,
-			entityId: deleted.id,
-			data: {action: 'SOFT_DELETED', deletedAt: deleted.deletedAt},
-		});
-		return deleted;
-	}
-}
+		if (row.status !== 'PENDING_APPROVAL') fail(409, 'REVIEW_CLOSED');
+		const decision = review(c, p.subject, p.digest, raw);
+		if (!decision.allowed)
+			return {
+				payload: {...p, review: decision},
+				status: 'REJECTED',
+				lane: null,
+			};
+		if (p.request.bulkVideoCount > 1) fail(503, 'FANOUT_UNAVAILABLE');
+		const caps = z
+			.record(z.string(), z.int().positive())
+			.parse(JSON.parse(c.env.R09_AGENT_LIMITS ?? '{}'));
+		const month = 'spend:' + new Date().toISOString().slice(0, 7);
+		const used = c.store.db
+			.query<{n: number}, string[]>(
+				'SELECT coalesce(sum(serial),0) AS n FROM remotion_claims WHERE tenant=? AND feature=? AND purpose=?',
+			)
+			.get(c.tenant, c.feature, month)!.n;
+		if (!Object.hasOwn(caps, c.tenant) || used + p.reserved > caps[c.tenant])
+			fail(429, 'TENANT_CAP');
+		claim(c, month, c.id, p.reserved);
+		return {payload: {...p, review: decision}, status: 'RUNNING', lane: c.id};
+	},
+	archive(c, row) {
+		if (['PENDING_APPROVAL', 'PLANNING', 'RUNNING'].includes(row.status))
+			fail(409, 'ACTIVE_RUN');
+	},
+	perform: advance,
+	exhausted: (r, reason) =>
+		r.status === 'PLANNING'
+			? offline(r.payload, reason)
+			: compensate(r.payload, reason),
+	ui: {
+		script: `previews['R09-F35']=async (record,root)=>{
+ const p=record.payload;root.replaceChildren();
+ const heading=document.createElement('h3');heading.textContent='Execution · '+p.spent+' of '+p.reserved+' cents';root.append(heading)
+ const timeline=document.createElement('ol')
+ for(const step of p.order){const item=document.createElement('li'),entry=p.history.find(h=>h.id===step.id);item.textContent=step.action+' · '+(entry?(entry.compensated?'Rolled back':'Verified '+entry.sha.slice(0,12)):'Pending');timeline.append(item)}
+ root.append(timeline)
+ const canvas=document.createElement('canvas');canvas.width=960;canvas.height=540;canvas.style.maxWidth='100%';const g=canvas.getContext('2d');g.fillStyle='#111827';g.fillRect(0,0,960,540);g.fillStyle='#f8fafc';g.font='bold 36px sans-serif';g.fillText(p.request.goal,42,270,880);root.append(canvas)
+ if(record.status==='COMPLETED'&&p.output){const button=document.createElement('button');button.textContent='Download result';button.onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([p.output],{type:'text/plain'}));a.download=record.id+'.txt';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)};root.append(button)}
+ };`,
+		browser: 'ai/autonomous-v2/domain.e2e.ts',
+		sample,
+		actions: {
+			Approve: {decision: 'approve'},
+			Reject: {decision: 'reject'},
+			Cancel: {decision: 'cancel'},
+		},
+		description:
+			'Review the 540p composition, dependency order and reserved cents as a second operator. Refresh to inspect each step and compensation.',
+	},
+});

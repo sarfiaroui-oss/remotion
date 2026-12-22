@@ -24,30 +24,30 @@ jobs:
       pull-requests: read
     steps:
       - name: Harden Runner
-        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
 
       - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.3'
 
       - name: Verify PR evidence and diff policy
-        if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+        if: github.event_name == 'pull_request'
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           printf '%s\n' "$PR_BODY" > /tmp/pr-body.md
-          git diff "${BASE_SHA}...${HEAD_SHA}" > /tmp/pr.diff
+          git diff --no-ext-diff "${BASE_SHA}...${HEAD_SHA}" > /tmp/pr.diff
           node scripts/ci/verify-pr-evidence.mjs --pr-body /tmp/pr-body.md --diff /tmp/pr.diff
 
   verification_gate:
@@ -55,7 +55,7 @@ jobs:
     needs: [policy]
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -66,53 +66,28 @@ jobs:
           exit 1
 
       - name: Harden Runner
-        uses: step-security/harden-runner@f4a75cfd619ee5ce8d5b864b0d183aff3c69b55a # v2.13.1
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
 
       - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.3'
 
       - name: Install frozen dependencies
         run: bun install --frozen-lockfile --ignore-scripts
 
-      - name: Format check across core, features, scripts, and CI rules
-        run: bunx oxfmt core scripts/ci ci/main-rules.json --check
+      - name: Check foundation, all isolated modules and test evidence
+        run: node scripts/ci/check-foundation.mjs
 
-      - name: Strict TypeScript check across all Batch 1-11 and Unified Platform tsconfigs
+      - name: Exercise the authenticated Studio lifecycle in Chromium
         run: |
-          for cfg in core/batch*/tsconfig.json core/platform/tsconfig.json; do
-            echo "Typechecking $cfg"
-            bunx tsc --noEmit -p "$cfg"
-          done
-
-      - name: Run full policy, auth guard, Batch 1-11, and Unified Platform tests with JSON report
-        run: |
-          node scripts/ci/run-tests-json.mjs --out /tmp/remotion-test-report.json \
-            scripts/ci/verify-pr-evidence.test.ts \
-            core/auth/remotion_auth_guard.test.ts \
-            core/batch1/__tests__/batch1_e2e.test.ts \
-            core/batch2/__tests__/batch2_e2e.test.ts \
-            core/batch3/__tests__/batch3_e2e.test.ts \
-            core/batch4/__tests__/batch4_e2e.test.ts \
-            core/batch5/__tests__/batch5_e2e.test.ts \
-            core/batch6/__tests__/batch6_e2e.test.ts \
-            core/batch7/__tests__/batch7_e2e.test.ts \
-            core/batch8/__tests__/batch8_e2e.test.ts \
-            core/batch9/__tests__/batch9_e2e.test.ts \
-            core/batch10/__tests__/batch10_e2e.test.ts \
-            core/batch11/__tests__/batch11_e2e.test.ts \
-            core/batch12/__tests__/batch12_e2e.test.ts \
-            core/batch13/__tests__/batch13_e2e.test.ts \
-            core/batch14/__tests__/batch14_e2e.test.ts \
-            core/batch15/__tests__/batch15_e2e.test.ts \
-            core/batch16/__tests__/batch16_e2e.test.ts \
-            core/platform/__tests__/unified_platform_e2e.test.ts
-          node scripts/ci/verify-pr-evidence.mjs --test-report /tmp/remotion-test-report.json
+          export CHROME_BIN="$(command -v google-chrome)"
+          test -x "$CHROME_BIN"
+          bun core/platform/studio.e2e.ts
