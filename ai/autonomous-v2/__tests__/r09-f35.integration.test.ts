@@ -154,6 +154,7 @@ test('an authenticated planner can propose steps but cannot execute them', async
 			const raw = JSON.stringify({
 				id: JSON.parse(request).id,
 				steps: localPlan,
+				...(JSON.parse(request).goal === 'Bad proposal' ? {allowed: true} : {}),
 			});
 			return new Response(raw, {
 				headers: {
@@ -181,8 +182,141 @@ test('an authenticated planner can propose steps but cannot execute them', async
 			status: 'PENDING_APPROVAL',
 			payload: {degraded: false, reserved: 7},
 		});
+		const bad = (await (
+			await h.send('POST', h.primary, {goal: 'Bad proposal', budgetCents: 100})
+		).json()) as {id: string};
+		expect(await h.tick()).toBe(true);
+		expect(await h.tick()).toBe(false);
+		expect(
+			await (await h.send('GET', h.primary + '/' + bad.id)).json(),
+		).toMatchObject({
+			status: 'PENDING_APPROVAL',
+			payload: {
+				degraded: true,
+				spent: 0,
+				review: null,
+				failure: 'PLAN_CONTRACT',
+			},
+		});
 	} finally {
 		await server.stop(true);
+		await h.close();
+	}
+});
+
+test('three recent negative outcomes change only this actor’s automatic plan and never grant execution', async () => {
+	const env: Record<string, string> = {...limits};
+	const h = harness('R09-F35', env);
+	const data = {goal: 'Retest storyboard', budgetCents: 20};
+	try {
+		for (let i = 0; i < 3; i++) {
+			const row = (await (await h.send('POST', h.primary, data)).json()) as {
+				id: string;
+			};
+			expect(
+				(
+					await h.send(
+						'PATCH',
+						h.alias + '/' + row.id,
+						{decision: 'reject'},
+						h.reviewer,
+						1,
+					)
+				).status,
+			).toBe(200);
+		}
+		env.R09_PLANNER_URL = 'https://planner.example.org';
+		const plan = await (await h.send('POST', h.alias, data)).json();
+		expect(plan).toMatchObject({
+			status: 'PENDING_APPROVAL',
+			payload: {
+				failure: 'QUALITY_COOLDOWN',
+				degraded: true,
+				review: null,
+				spent: 0,
+			},
+		});
+		expect(await h.tick()).toBe(false);
+		for (const key of [h.reviewer, h.outsider]) {
+			expect(
+				await (await h.send('POST', h.alias, data, key)).json(),
+			).toMatchObject({status: 'PLANNING'});
+		}
+		expect(
+			await (await h.send('POST', h.primary, sample)).json(),
+		).toMatchObject({
+			status: 'PENDING_APPROVAL',
+			payload: {failure: null, degraded: false},
+		});
+	} finally {
+		await h.close();
+	}
+});
+test('a misbound bridge credential never receives plan data or duplicate spend, even after retry', async () => {
+	const env: Record<string, string> = {
+		R09_LOCAL_WORKERS: '1',
+		R09_AGENT_LIMITS: '{"red":14}',
+	};
+	const h = harness('R09-F35', env);
+	try {
+		const cfg = {
+			origin: new URL(h.alias).origin,
+			target: 'https://example.org/bulk',
+			actor: 'sam',
+			apiKey: h.outsider,
+			kid: 'v2',
+			signingKey: randomUUID(),
+		};
+		const overrides = (value: typeof cfg) => {
+			env.R09_AGENT_BRIDGES = JSON.stringify({red: value});
+		};
+		overrides(cfg);
+		const data = {...sample, bulkVideoCount: 2};
+		const incomplete = await h.send('POST', h.primary, {
+			...data,
+			planSteps: [localPlan[0]],
+		});
+		expect(incomplete.status).toBe(400);
+		const row = (await (await h.send('POST', h.primary, data)).json()) as {
+			id: string;
+		};
+		const uri = h.alias + '/' + row.id;
+		const act = (decision: string, version: number) =>
+			h.send('PATCH', uri, {decision}, h.reviewer, version);
+		expect((await act('approve', 1)).status).toBe(200);
+		for (let i = 0; i < 4; i++) expect(await h.tick()).toBe(true);
+		expect((await act('cancel', 6)).status).toBe(409);
+		expect((await h.send('DELETE', uri, null, h.admin, 6)).status).toBe(409);
+		expect(await h.tick(h.other)).toBe(true);
+		const failed = await (await h.send('GET', uri)).json();
+		expect(failed).toMatchObject({
+			version: 7,
+			status: 'HANDOFF_FAILED',
+			payload: {failure: 'BRIDGE_IDENTITY', spent: 14, handoff: {id: null}},
+		});
+		expect(JSON.stringify(failed)).not.toContain(cfg.apiKey);
+		expect(JSON.stringify(failed)).not.toContain(cfg.signingKey);
+		expect(
+			h.store.db
+				.query(
+					"SELECT count(*) AS n FROM remotion_commands WHERE feature='R09-F13'",
+				)
+				.get(),
+		).toEqual({n: 0});
+		overrides({...cfg, target: 'https://example.org/other'});
+		expect((await act('retry', 7)).status).toBe(409);
+		overrides(cfg);
+		expect((await act('retry', 7)).status).toBe(200);
+		expect(await h.tick()).toBe(true);
+		expect(
+			h.store.db
+				.query(
+					"SELECT sum(serial) AS n FROM remotion_claims WHERE purpose LIKE 'spend:%'",
+				)
+				.get(),
+		).toEqual({n: 14});
+		expect(h.store.verifyAuditChain('red').valid).toBe(true);
+	} finally {
 		await h.close();
 	}
 });

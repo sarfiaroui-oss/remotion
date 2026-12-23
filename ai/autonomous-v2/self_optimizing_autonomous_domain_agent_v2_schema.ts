@@ -43,6 +43,9 @@ export const run = z.strictObject({
 	output: z.string().max(30000).nullable(),
 	failure: z.string().nullable(),
 	degraded: z.boolean(),
+	handoff: z
+		.strictObject({route: z.hash('sha256'), id: z.uuid().nullable()})
+		.nullish(),
 });
 export type Run = z.infer<typeof run>;
 export const localPlan: Run['order'] = [
@@ -83,6 +86,8 @@ export function bind(plan: unknown, subject: string, input: Run['request']) {
 		)
 			fail(400, 'INVALID_PARENT');
 	}
+	if (input.bulkVideoCount > 1 && order.at(-1)?.action !== 'publish')
+		fail(400, 'INCOMPLETE_BATCH');
 	const reserved = order.reduce(
 		(n, s) => n + price(s, input.bulkVideoCount),
 		0,

@@ -1,3 +1,4 @@
+import {z} from 'zod';
 import {
 	canonicalSha256,
 	stableSerialize,
@@ -15,10 +16,12 @@ import {
 import {approved} from '../../core/platform/workflow-review';
 import {
 	bind,
+	steps,
 	price,
 	type Run,
 	localPlan,
 } from './self_optimizing_autonomous_domain_agent_v2_schema';
+import {dispatch} from './workflow-bridge';
 export function preview(c: Context, goal: string) {
 	return compileFeatureArtifact('R09-F02', c.id, c.tenant, {
 		title: goal,
@@ -69,6 +72,7 @@ async function planner({
 		body,
 		headers: {
 			'content-type': 'application/json',
+			'accept-encoding': 'identity',
 			'x-signature': hmacSha256Sign(body, key),
 			'idempotency-key': delivery,
 		},
@@ -79,19 +83,28 @@ async function planner({
 			'PLANNER_UNAVAILABLE',
 			res.status === 429 || res.status >= 500,
 		);
+	if (res.headers.has('content-encoding')) {
+		await res.body?.cancel();
+		throw new DeliveryError('PLAN_ENCODING', false);
+	}
 	const len = Number(res.headers.get('content-length'));
 	if (!Number.isInteger(len) || len <= 0 || len > 8192)
 		throw new DeliveryError('PLAN_SIZE', false);
 	const raw = await res.text();
 	if (!hmacSha256Verify(raw, res.headers.get('x-signature') ?? '', key))
 		throw new DeliveryError('PLAN_SIGNATURE', false);
-	const plan = JSON.parse(raw);
-	if (plan.id !== delivery) throw new DeliveryError('PLAN_ID', false);
-	return {
-		payload: {...p, ...bind(plan.steps, p.subject, p.request)},
-		status: 'PENDING_APPROVAL',
-		lane: null,
-	};
+	try {
+		const plan = z
+			.strictObject({id: z.literal(delivery), steps})
+			.parse(JSON.parse(raw));
+		return {
+			payload: {...p, ...bind(plan.steps, p.subject, p.request)},
+			status: 'PENDING_APPROVAL',
+			lane: null,
+		};
+	} catch {
+		throw new DeliveryError('PLAN_CONTRACT', false);
+	}
 }
 export function offline(p: Run, reason: string): Change<Run> {
 	try {
@@ -118,6 +131,7 @@ export async function advance(task: Task<Run>): Promise<Change<Run>> {
 		bind(p.order, p.subject, p.request).digest !== p.digest
 	)
 		return compensate(p, 'POLICY_CHANGED');
+	if (row.status === 'DISPATCHING') return dispatch(task);
 	const step = p.order[p.cursor];
 	if (!step || p.cursor >= p.request.maxIterations)
 		return compensate(p, 'ITERATION_LIMIT');
@@ -164,8 +178,8 @@ export async function advance(task: Task<Run>): Promise<Change<Run>> {
 	];
 	const done = history.length === p.order.length;
 	return {
-		status: done ? 'COMPLETED' : 'RUNNING',
-		lane: done ? null : ctx.id,
+		status: done ? (p.handoff ? 'DISPATCHING' : 'COMPLETED') : 'RUNNING',
+		lane: done ? (p.handoff ? 'outbox:' + p.handoff.route : null) : ctx.id,
 		payload: {
 			...p,
 			history,

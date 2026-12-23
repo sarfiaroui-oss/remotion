@@ -16,6 +16,7 @@ import {
 	sample,
 	type Run,
 } from './self_optimizing_autonomous_domain_agent_v2_schema';
+import {bridgeConfig} from './workflow-bridge';
 export default defineDomain<Run>({
 	event: 'com.atelier.r09.self_optimizing_autonomous_domain_agent_v2.v1',
 	repo: (s) =>
@@ -44,10 +45,35 @@ export default defineDomain<Run>({
 			failure: null,
 			degraded: false,
 		};
-		if (!input.planSteps)
+		if (!input.planSteps) {
+			// Bound evaluation to recent outcomes for this actor and tenant. Explicit
+			// plans, transport errors and cancellations cannot vote on planner quality.
+			const recent = c.store.db
+				.query<
+					{status: string; failure: string | null},
+					[string, string, string]
+				>(`SELECT status,json_extract(payload_json,'$.failure') AS failure
+     FROM remotion_autonomous_agent_runs_f35
+     WHERE tenant_id=? AND deleted_at IS NULL AND updated_at>=?
+       AND status IN ('REJECTED','ROLLED_BACK','COMPLETED','HANDED_OFF')
+       AND json_extract(payload_json,'$.subject')=?
+       AND json_type(payload_json,'$.request.planSteps') IS NULL
+       AND (status!='ROLLED_BACK' OR json_extract(payload_json,'$.failure')='QA_REGRESSION')
+     ORDER BY updated_at DESC,id DESC LIMIT 6`)
+				.all(c.tenant, new Date(Date.now() - 900000).toISOString(), c.actor);
+			const regressions = recent.filter(
+				(r) => r.status === 'REJECTED' || r.failure === 'QA_REGRESSION',
+			).length;
+			if (
+				c.env.R09_PLANNER_URL &&
+				regressions >= 3 &&
+				regressions * 2 >= recent.length
+			)
+				return offline(payload, 'QUALITY_COOLDOWN');
 			return c.env.R09_PLANNER_URL
 				? {payload, status: 'PLANNING', lane: 'planner'}
 				: offline(payload, 'LOCAL_PLAN');
+		}
 		return {
 			payload: {...payload, ...bind(input.planSteps, c.actor, input)},
 			status: 'PENDING_APPROVAL',
@@ -64,6 +90,19 @@ export default defineDomain<Run>({
 				fail(409, 'TERMINAL');
 			return compensate(p, 'CANCELLED');
 		}
+		if (
+			row.status === 'HANDOFF_FAILED' &&
+			p.handoff &&
+			z.strictObject({decision: z.literal('retry')}).safeParse(raw).success
+		) {
+			if (bridgeConfig(c).route !== p.handoff.route)
+				fail(409, 'BRIDGE_CONFIG_CHANGED');
+			return {
+				payload: {...p, failure: null},
+				status: 'DISPATCHING',
+				lane: 'outbox:' + p.handoff.route,
+			};
+		}
 		if (row.status !== 'PENDING_APPROVAL') fail(409, 'REVIEW_CLOSED');
 		const decision = review(c, p.subject, p.digest, raw);
 		if (!decision.allowed)
@@ -72,7 +111,10 @@ export default defineDomain<Run>({
 				status: 'REJECTED',
 				lane: null,
 			};
-		if (p.request.bulkVideoCount > 1) fail(503, 'FANOUT_UNAVAILABLE');
+		const handoff =
+			p.request.bulkVideoCount > 1
+				? {route: bridgeConfig(c).route, id: null}
+				: null;
 		const caps = z
 			.record(z.string(), z.int().positive())
 			.parse(JSON.parse(c.env.R09_AGENT_LIMITS ?? '{}'));
@@ -85,21 +127,41 @@ export default defineDomain<Run>({
 		if (!Object.hasOwn(caps, c.tenant) || used + p.reserved > caps[c.tenant])
 			fail(429, 'TENANT_CAP');
 		claim(c, month, c.id, p.reserved);
-		return {payload: {...p, review: decision}, status: 'RUNNING', lane: c.id};
+		return {
+			payload: {...p, review: decision, handoff},
+			status: 'RUNNING',
+			lane: c.id,
+		};
 	},
 	archive(c, row) {
-		if (['PENDING_APPROVAL', 'PLANNING', 'RUNNING'].includes(row.status))
+		if (
+			[
+				'PENDING_APPROVAL',
+				'PLANNING',
+				'RUNNING',
+				'DISPATCHING',
+				'HANDOFF_FAILED',
+			].includes(row.status)
+		)
 			fail(409, 'ACTIVE_RUN');
 	},
 	perform: advance,
 	exhausted: (r, reason) =>
-		r.status === 'PLANNING'
-			? offline(r.payload, reason)
-			: compensate(r.payload, reason),
+		r.status === 'DISPATCHING'
+			? {
+					payload: {...r.payload, failure: reason},
+					status: 'HANDOFF_FAILED',
+					lane: null,
+				}
+			: r.status === 'PLANNING'
+				? offline(r.payload, reason)
+				: compensate(r.payload, reason),
 	ui: {
 		script: `previews['R09-F35']=async (record,root)=>{
  const p=record.payload;root.replaceChildren();
  const heading=document.createElement('h3');heading.textContent='Execution · '+p.spent+' of '+p.reserved+' cents';root.append(heading)
+ if(p.failure){const issue=document.createElement('p');issue.textContent=p.failure;root.append(issue)}
+ if(p.handoff){const info=document.createElement('p');info.textContent=p.handoff.id?'Outbox '+p.handoff.id+' · inspect delivery in R09-F13':'Batch of '+p.request.bulkVideoCount+' · '+record.status;root.append(info)}
  const timeline=document.createElement('ol')
  for(const step of p.order){const item=document.createElement('li'),entry=p.history.find(h=>h.id===step.id);item.textContent=step.action+' · '+(entry?(entry.compensated?'Rolled back':'Verified '+entry.sha.slice(0,12)):'Pending');timeline.append(item)}
  root.append(timeline)
@@ -112,6 +174,7 @@ export default defineDomain<Run>({
 			Approve: {decision: 'approve'},
 			Reject: {decision: 'reject'},
 			Cancel: {decision: 'cancel'},
+			'Retry handoff': {decision: 'retry'},
 		},
 		description:
 			'Review the 540p composition, dependency order and reserved cents as a second operator. Refresh to inspect each step and compensation.',
