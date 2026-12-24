@@ -73,7 +73,7 @@ export default defineDomain<Snapshot>({
 						? 'PURGING'
 						: 'BACKING_UP',
 			lane: p.config.objectStoreBucket,
-			payload: {...p, operation, failure: null},
+			payload: {...p, operation, restored: null, failure: null},
 		};
 	},
 	archive(c, r) {
@@ -95,6 +95,6 @@ export default defineDomain<Snapshot>({
 			Purge: {action: 'purge'},
 		},
 		description:
-			'Archive a frame manifest. Check the retention deadline, shard, byte count and verified restore digest before purge.',
+			'Archive a frame manifest. Set includeMedia to true for up to 4 MiB of staged frames per snapshot. Check the retention deadline, shard, byte count and verified restore digest before purge.',
 	},
 });

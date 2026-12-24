@@ -18,6 +18,7 @@ export const input = z.strictObject({
 	region: z.enum(['eu-central-1', 'eu-west-1', 'us-east-1', 'us-west-2']),
 	objectStoreBucket: z.string().regex(/^[a-z][a-z0-9-]{2,62}$/),
 	cacheTtlSeconds: z.int().min(0).max(3600).default(60),
+	includeMedia: z.boolean().optional(),
 	frameHashes: z.array(z.hash('sha256')).min(1).max(200),
 });
 export const policies = z.record(

@@ -66,3 +66,119 @@ test('unavailable disk does not acknowledge a backup', async () => {
 		await h.close();
 	}
 });
+
+import {createHash} from 'node:crypto';
+import {mkdirSync, symlinkSync, existsSync, readdirSync} from 'node:fs';
+import {maxMediaBytes, mediaPath} from '../media-archive';
+const sha = (data: Buffer) =>
+	createHash('sha256').update(new Uint8Array(data)).digest('hex');
+
+test('recover ordered binary frames after deleting all sources and losing both WAL acknowledgements', async () => {
+	const root = mkdtempSync(join(tmpdir(), 'r09-media-')),
+		env = {...local(root), R09_MEDIA_ROOT: join(root, 'frames')};
+	const h = harness('R09-F17', env);
+	try {
+		const base = mediaPath(env.R09_MEDIA_ROOT, 'red'),
+			source = join(base, 'source');
+		mkdirSync(source, {recursive: true});
+		const a = Buffer.alloc(180000, 0xad),
+			b = Buffer.from([0, 255, 5, 12, 80, 90]);
+		for (const frame of [a, b]) writeFileSync(join(source, sha(frame)), frame);
+		const input = {
+			...sample,
+			includeMedia: true,
+			frameHashes: [sha(a), sha(b), sha(a)],
+		};
+		const row = (await (await h.send('POST', h.primary, input)).json()) as {
+			id: string;
+			payload: Snapshot;
+		};
+		const uri = h.alias + '/' + row.id;
+		const restored = join(base, 'restored', row.payload.manifest);
+		const abort = async (status: string) => {
+			h.store.db.exec(
+				"CREATE TRIGGER lose_ack BEFORE UPDATE ON remotion_storage_partition_catalog_f17 WHEN NEW.status='" +
+					status +
+					"' BEGIN SELECT RAISE(ABORT,'ack lost');END;",
+			);
+			await expect(h.tick()).rejects.toThrow('ack lost');
+			h.store.db.exec(
+				'DROP TRIGGER lose_ack; UPDATE remotion_work SET expires=1',
+			);
+		};
+		await abort('ACTIVE');
+		const sealed = readFileSync(join(root, row.payload.object), 'utf8');
+		expect(sealed).not.toContain(a.subarray(0, 100).toString('base64'));
+		expect(sealed).not.toContain(sha(b));
+		rmSync(source, {recursive: true});
+		expect(await h.tick(h.other)).toBe(true);
+		expect(existsSync(restored)).toBe(false);
+		expect(
+			(await h.send('PATCH', uri, {action: 'restore'}, h.writer, 2)).status,
+		).toBe(403);
+		expect(
+			(await h.send('PATCH', uri, {action: 'restore'}, h.reviewer, 2)).status,
+		).toBe(200);
+		await abort('RESTORED');
+		expect(await h.tick(h.other)).toBe(true);
+		expect(await (await h.send('GET', uri)).json()).toMatchObject({
+			status: 'RESTORED',
+			payload: {
+				restored: row.payload.manifest,
+				config: {frameHashes: input.frameHashes},
+			},
+		});
+		expect(readdirSync(restored).sort()).toEqual([sha(a), sha(b)].sort());
+		for (const frame of [a, b])
+			expect(readFileSync(join(restored, sha(frame)))).toEqual(frame);
+		expect(h.store.getTenantUsageSummary('red').totalUnits).toBe(1);
+		expect(existsSync(mediaPath(env.R09_MEDIA_ROOT, 'blue'))).toBe(false);
+		writeFileSync(join(restored, sha(a)), Buffer.from('changed'));
+		expect(
+			(await h.send('PATCH', uri, {action: 'restore'}, h.reviewer, 4)).status,
+		).toBe(200);
+		expect(await h.tick()).toBe(true);
+		expect(await (await h.send('GET', uri)).json()).toMatchObject({
+			status: 'FAILED',
+			payload: {failure: 'FRAME_DIGEST'},
+		});
+		expect(readdirSync(join(base, 'restored'))).toEqual([row.payload.manifest]);
+	} finally {
+		await h.close();
+		rmSync(root, {recursive: true, force: true});
+	}
+});
+test('media staging denies oversize, bad hashes, symlinks and unconfigured media before publication', async () => {
+	const root = mkdtempSync(join(tmpdir(), 'r09-reject-')),
+		env: Record<string, string> = local(root);
+	const h = harness('R09-F17', env);
+	try {
+		const data = {...sample, includeMedia: true};
+		expect((await h.send('POST', h.alias, data)).status).toBe(503);
+		env.R09_MEDIA_ROOT = join(root, 'frames');
+		const source = join(mediaPath(env.R09_MEDIA_ROOT, 'red'), 'source');
+		mkdirSync(source, {recursive: true});
+		const file = join(source, data.frameHashes[0]);
+		for (const reason of ['FRAME_DIGEST', 'MEDIA_SIZE', 'INVALID_FRAME']) {
+			if (reason === 'INVALID_FRAME') symlinkSync('/dev/null', file);
+			else
+				writeFileSync(
+					file,
+					Buffer.alloc(reason === 'MEDIA_SIZE' ? maxMediaBytes + 1 : 12),
+				);
+			const row = (await (await h.send('POST', h.primary, data)).json()) as {
+				id: string;
+				payload: Snapshot;
+			};
+			expect(await h.tick()).toBe(true);
+			expect(
+				await (await h.send('GET', h.alias + '/' + row.id)).json(),
+			).toMatchObject({status: 'FAILED', payload: {failure: reason}});
+			expect(existsSync(join(root, row.payload.object))).toBe(false);
+			rmSync(file);
+		}
+	} finally {
+		await h.close();
+		rmSync(root, {recursive: true, force: true});
+	}
+});

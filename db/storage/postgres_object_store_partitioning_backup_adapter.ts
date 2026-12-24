@@ -14,6 +14,7 @@ import {
 	type Context,
 	type Task,
 } from '../../core/platform/domain';
+import {maxEnvelopeBytes, pack, unpack, purgeMedia} from './media-archive';
 import {catalog} from './postgres';
 import {
 	policies,
@@ -32,6 +33,8 @@ export function policy(c: Context, config: Snapshot['config']) {
 	)
 		fail(403, 'PLACEMENT_DENIED');
 	if (
+		(config.includeMedia && !c.env.R09_MEDIA_ROOT) ||
+		!Object.hasOwn(p.keys, p.kid) ||
 		!p.keys[p.kid] ||
 		(p.driver === 's3' && !p.kmsKey) ||
 		(p.driver === 'disk' && !c.env.R09_STORAGE_ROOT)
@@ -57,11 +60,13 @@ export async function transfer({ctx, row, signal}: Task<Snapshot>) {
 	const p = row.payload,
 		settings = policy(ctx, p.config),
 		secret = settings.keys[p.kid];
-	if (!secret) throw new DeliveryError('KEY_UNAVAILABLE', true);
+	if (!Object.hasOwn(settings.keys, p.kid) || !secret)
+		throw new DeliveryError('KEY_UNAVAILABLE', true);
 	const raw = material(ctx.tenant, ctx.id, p);
 	const path = canonicalSha256(ctx.tenant) + '/' + p.manifest + '.json';
 	if (p.object !== path || p.manifest !== canonicalSha256(raw))
 		throw new DeliveryError('IDENTITY_MISMATCH', false);
+	const media = ctx.env.R09_MEDIA_ROOT ?? '';
 	const root = ctx.env.R09_STORAGE_ROOT ?? '';
 	const file = join(root, path);
 	const s3 =
@@ -80,14 +85,21 @@ export async function transfer({ctx, row, signal}: Task<Snapshot>) {
 	if (p.operation === 'purge') {
 		if (Date.parse(p.retainUntil) > Date.now())
 			throw new DeliveryError('RETENTION_ACTIVE', false);
+		if (p.config.includeMedia) await purgeMedia(media, ctx.tenant, p);
 		if (s3) await s3.delete();
 		else await rm(file, {force: true});
 		if (ctx.env.R09_POSTGRES)
 			await catalog(ctx.env.R09_POSTGRES, ctx.tenant, p, null);
 		return terminal({...p, bytes: 0, restored: null}, 'PURGED');
 	}
-	if (p.operation === 'backup') {
-		const encrypted = stableSerialize(aes256GcmEncrypt(raw, secret));
+	if (
+		p.operation === 'backup' &&
+		!(s3 ? await s3.exists() : await Bun.file(file).exists())
+	) {
+		const plaintext = p.config.includeMedia
+			? await pack(media, ctx.tenant, p, raw, signal)
+			: raw;
+		const encrypted = stableSerialize(aes256GcmEncrypt(plaintext, secret));
 		if (s3) {
 			// Never overwrite an earlier snapshot, including after a lost acknowledgement.
 			const url = s3.presign({method: 'PUT', expiresIn: 60});
@@ -132,7 +144,11 @@ export async function transfer({ctx, row, signal}: Task<Snapshot>) {
 		}
 	}
 	const size = s3 ? (await s3.stat()).size : (await stat(file)).size;
-	const {start, end} = range(0, size, size);
+	if (!Number.isSafeInteger(size) || size < 1 || size > maxEnvelopeBytes)
+		throw new DeliveryError('OBJECT_SIZE', false);
+	const {start, end} = p.config.includeMedia
+		? {start: 0, end: size}
+		: range(0, size, size);
 	let text: string;
 	if (s3) {
 		const res = await fetch(s3.presign({method: 'GET', expiresIn: 60}), {
@@ -146,6 +162,8 @@ export async function transfer({ctx, row, signal}: Task<Snapshot>) {
 		);
 		if (
 			res.status !== 206 ||
+			res.headers.has('content-encoding') ||
+			h.get('content-range') !== 'bytes 0-' + (size - 1) + '/' + size ||
 			Number(h.get('content-length')) !== size ||
 			h.get('x-amz-server-side-encryption') !== 'aws:kms' ||
 			h.get('x-amz-server-side-encryption-aws-kms-key-id') !==
@@ -162,15 +180,18 @@ export async function transfer({ctx, row, signal}: Task<Snapshot>) {
 	} catch {
 		throw new DeliveryError('CORRUPT_OBJECT', false);
 	}
-	if (raw !== recovered) throw new DeliveryError('CORRUPT_MANIFEST', false);
+	if (p.config.includeMedia)
+		await unpack(media, ctx.tenant, p, raw, recovered, signal);
+	else if (raw !== recovered)
+		throw new DeliveryError('CORRUPT_MANIFEST', false);
 	if (ctx.env.R09_POSTGRES)
-		await catalog(ctx.env.R09_POSTGRES, ctx.tenant, p, recovered);
+		await catalog(ctx.env.R09_POSTGRES, ctx.tenant, p, raw);
 	else if (s3) throw new DeliveryError('POSTGRES_REQUIRED', true);
 	return terminal(
 		{
 			...p,
 			bytes: size,
-			restored: p.operation === 'restore' ? canonicalSha256(recovered) : null,
+			restored: p.operation === 'restore' ? canonicalSha256(raw) : null,
 		},
 		p.operation === 'restore' ? 'RESTORED' : 'ACTIVE',
 	);
