@@ -70,8 +70,8 @@ test('unavailable disk does not acknowledge a backup', async () => {
 import {createHash} from 'node:crypto';
 import {mkdirSync, symlinkSync, existsSync, readdirSync} from 'node:fs';
 import {maxMediaBytes, mediaPath} from '../media-archive';
-const sha = (data: Buffer) =>
-	createHash('sha256').update(new Uint8Array(data)).digest('hex');
+const sha = (data: Uint8Array) =>
+	createHash('sha256').update(data).digest('hex');
 
 test('recover ordered binary frames after deleting all sources and losing both WAL acknowledgements', async () => {
 	const root = mkdtempSync(join(tmpdir(), 'r09-media-')),
@@ -81,8 +81,8 @@ test('recover ordered binary frames after deleting all sources and losing both W
 		const base = mediaPath(env.R09_MEDIA_ROOT, 'red'),
 			source = join(base, 'source');
 		mkdirSync(source, {recursive: true});
-		const a = Buffer.alloc(180000, 0xad),
-			b = Buffer.from([0, 255, 5, 12, 80, 90]);
+		const a = new Uint8Array(180000).fill(0xad),
+			b = new Uint8Array([0, 255, 5, 12, 80, 90]);
 		for (const frame of [a, b]) writeFileSync(join(source, sha(frame)), frame);
 		const input = {
 			...sample,
@@ -108,7 +108,9 @@ test('recover ordered binary frames after deleting all sources and losing both W
 		};
 		await abort('ACTIVE');
 		const sealed = readFileSync(join(root, row.payload.object), 'utf8');
-		expect(sealed).not.toContain(a.subarray(0, 100).toString('base64'));
+		expect(sealed).not.toContain(
+			Buffer.from(a.subarray(0, 100)).toString('base64'),
+		);
 		expect(sealed).not.toContain(sha(b));
 		rmSync(source, {recursive: true});
 		expect(await h.tick(h.other)).toBe(true);
@@ -130,10 +132,12 @@ test('recover ordered binary frames after deleting all sources and losing both W
 		});
 		expect(readdirSync(restored).sort()).toEqual([sha(a), sha(b)].sort());
 		for (const frame of [a, b])
-			expect(readFileSync(join(restored, sha(frame)))).toEqual(frame);
+			expect(new Uint8Array(readFileSync(join(restored, sha(frame))))).toEqual(
+				frame,
+			);
 		expect(h.store.getTenantUsageSummary('red').totalUnits).toBe(1);
 		expect(existsSync(mediaPath(env.R09_MEDIA_ROOT, 'blue'))).toBe(false);
-		writeFileSync(join(restored, sha(a)), Buffer.from('changed'));
+		writeFileSync(join(restored, sha(a)), 'changed');
 		expect(
 			(await h.send('PATCH', uri, {action: 'restore'}, h.reviewer, 4)).status,
 		).toBe(200);
@@ -164,7 +168,7 @@ test('media staging denies oversize, bad hashes, symlinks and unconfigured media
 			else
 				writeFileSync(
 					file,
-					Buffer.alloc(reason === 'MEDIA_SIZE' ? maxMediaBytes + 1 : 12),
+					new Uint8Array(reason === 'MEDIA_SIZE' ? maxMediaBytes + 1 : 12),
 				);
 			const row = (await (await h.send('POST', h.primary, data)).json()) as {
 				id: string;

@@ -39,7 +39,7 @@ async function frame(parent: string, hash: string, limit: number) {
 		const info = await handle.stat();
 		if (!info.isFile() || info.size < 1 || info.size > limit)
 			throw new DeliveryError('MEDIA_SIZE', false);
-		const data = Buffer.alloc(info.size);
+		const data = new Uint8Array(info.size);
 		for (let offset = 0; offset < data.length; ) {
 			const {bytesRead} = await handle.read(
 				data,
@@ -50,7 +50,7 @@ async function frame(parent: string, hash: string, limit: number) {
 			if (!bytesRead) throw new DeliveryError('TRUNCATED_FRAME', false);
 			offset += bytesRead;
 		}
-		verify(new Uint8Array(data), hash);
+		verify(data, hash);
 		return data;
 	} finally {
 		await handle.close();
@@ -87,7 +87,7 @@ export async function pack(
 		signal.throwIfAborted();
 		const data = await frame(source, hash, remaining);
 		remaining -= data.length;
-		frames.push(data.toString('base64'));
+		frames.push(Buffer.from(data.buffer).toString('base64'));
 	}
 	return stableSerialize({version: 1, manifest: raw, frames});
 }
@@ -124,8 +124,9 @@ export async function unpack(
 		if (data.length > remaining || text !== data.toString('base64'))
 			throw new DeliveryError('MEDIA_SIZE', false);
 		remaining -= data.length;
-		verify(new Uint8Array(data), hashes[i]);
-		return data;
+		const view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+		verify(view, hashes[i]);
+		return view;
 	});
 	if (p.operation !== 'restore') return;
 	const base = mediaPath(root, tenant),
